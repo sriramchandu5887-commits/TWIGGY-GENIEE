@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user dietary profile, address, budget, and preference memory.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (PII, owner-only)." },
+        "city": { "type": "string", "description": "Delivery city." },
+        "address": { "type": "string", "description": "Full delivery street address." },
+        "latitude": { "type": "number", "description": "Deterministic delivery latitude." },
+        "longitude": { "type": "number", "description": "Deterministic delivery longitude." },
+        "diet": { "type": "string", "enum": ["veg", "nonveg", "jain", "eggetarian"], "description": "Dietary constraint." },
+        "allergens": { "type": "array", "description": "Excluded allergen list (max 20)." },
+        "defaultBudget": { "type": "integer", "description": "Default meal budget in INR." },
+        "preferredRestaurants": { "type": "array", "description": "Preference memory: top restaurant names." },
+        "frequentDishes": { "type": "array", "description": "Preference memory: frequent dish names." },
+        "commonSpiceLevel": { "type": "integer", "description": "Preference memory: preferred spice level 0-4." },
+        "typicalBudget": { "type": "integer", "description": "Preference memory: average order total in INR." },
+        "completedOrdersCount": { "type": "integer", "description": "Count of completed orders." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "email", "city", "address", "latitude", "longitude", "diet", "allergens", "defaultBudget", "createdAt", "updatedAt"]
+    },
+    "CartItem": {
+      "title": "Cart Item",
+      "description": "Single-restaurant live cart line item owned by one authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "restaurantName": { "type": "string" },
+        "restaurantCity": { "type": "string" },
+        "dishId": { "type": "string" },
+        "dishName": { "type": "string" },
+        "diet": { "type": "string", "enum": ["veg", "nonveg", "jain", "eggetarian"] },
+        "spiceLevel": { "type": "integer" },
+        "allergens": { "type": "array" },
+        "price": { "type": "integer" },
+        "quantity": { "type": "integer" },
+        "prepTimeMinutes": { "type": "integer" },
+        "etaMinutes": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "restaurantId", "restaurantName", "restaurantCity", "dishId", "dishName", "diet", "spiceLevel", "allergens", "price", "quantity", "prepTimeMinutes", "etaMinutes", "createdAt", "updatedAt"]
+    },
+    "OrderConfirmation": {
+      "title": "Order Confirmation",
+      "description": "One-time cryptographically random preview token bound to user, cart hash, total, and 5-minute TTL.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "restaurantName": { "type": "string" },
+        "cartHash": { "type": "string" },
+        "subtotal": { "type": "integer" },
+        "tax": { "type": "integer" },
+        "deliveryFee": { "type": "integer" },
+        "total": { "type": "integer" },
+        "itemCount": { "type": "integer" },
+        "etaMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "USED", "EXPIRED"] },
+        "requiresSecondConfirm": { "type": "boolean" },
+        "secondConfirmed": { "type": "boolean" },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "restaurantId", "restaurantName", "cartHash", "subtotal", "tax", "deliveryFee", "total", "itemCount", "etaMinutes", "status", "requiresSecondConfirm", "secondConfirmed", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Placed food order with lifecycle tracking and strict cancellation bounds.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "restaurantName": { "type": "string" },
+        "confirmationId": { "type": "string" },
+        "items": { "type": "array" },
+        "itemsSummary": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "subtotal": { "type": "integer" },
+        "tax": { "type": "integer" },
+        "deliveryFee": { "type": "integer" },
+        "total": { "type": "integer" },
+        "etaMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"] },
+        "placedAtMs": { "type": "integer" },
+        "statusUpdatedAtMs": { "type": "integer" },
+        "cancelReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "restaurantId", "restaurantName", "confirmationId", "items", "itemsSummary", "itemCount", "subtotal", "tax", "deliveryFee", "total", "etaMinutes", "status", "placedAtMs", "statusUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "Multi-turn Genie chat message with tool call trace and optional preview/order links.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system_event"] },
+        "text": { "type": "string" },
+        "toolCalls": { "type": "array" },
+        "previewConfirmationId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "safetyFlag": { "type": "string" },
+        "timestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "text", "timestampMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, dietary preferences, address, and preference memory."
+    },
+    "/users/{userId}/cartItems/{dishId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Active cart line items isolated per authenticated user."
+    },
+    "/users/{userId}/confirmations/{confirmationId}": {
+      "schema": { "$ref": "#/entities/OrderConfirmation" },
+      "description": "One-time confirmation tokens with 5-minute TTL and atomic used state."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Order records with lifecycle status and cancellation guards."
+    },
+    "/users/{userId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Persisted multi-turn Genie chat messages and tool call traces."
+    }
+  }
+}

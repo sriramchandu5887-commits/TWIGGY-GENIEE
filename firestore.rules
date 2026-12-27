@@ -1,0 +1,270 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDiet(diet) {
+      return diet in ['veg', 'nonveg', 'jain', 'eggetarian'];
+    }
+
+    function isValidStringList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+             data.address is string && data.address.size() >= 2 && data.address.size() <= 240 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             isValidDiet(data.diet) &&
+             isValidStringList(data.allergens, 20) &&
+             data.defaultBudget is int && data.defaultBudget >= 50 && data.defaultBudget <= 50000 &&
+             (!('preferredRestaurants' in data) || isValidStringList(data.preferredRestaurants, 10)) &&
+             (!('frequentDishes' in data) || isValidStringList(data.frequentDishes, 15)) &&
+             (!('commonSpiceLevel' in data) || (data.commonSpiceLevel is int && data.commonSpiceLevel >= 0 && data.commonSpiceLevel <= 4)) &&
+             (!('typicalBudget' in data) || (data.typicalBudget is int && data.typicalBudget >= 50 && data.typicalBudget <= 50000)) &&
+             (!('completedOrdersCount' in data) || (data.completedOrdersCount is int && data.completedOrdersCount >= 0 && data.completedOrdersCount <= 1000000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCartItem(data, userId) {
+      return data.userId == userId &&
+             data.restaurantId is string && isValidId(data.restaurantId) &&
+             data.restaurantName is string && data.restaurantName.size() >= 1 && data.restaurantName.size() <= 100 &&
+             data.restaurantCity is string && data.restaurantCity.size() >= 2 && data.restaurantCity.size() <= 60 &&
+             data.dishId is string && isValidId(data.dishId) &&
+             data.dishName is string && data.dishName.size() >= 1 && data.dishName.size() <= 120 &&
+             isValidDiet(data.diet) &&
+             data.spiceLevel is int && data.spiceLevel >= 0 && data.spiceLevel <= 4 &&
+             isValidStringList(data.allergens, 20) &&
+             data.price is int && data.price >= 1 && data.price <= 50000 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 25 &&
+             data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 180 &&
+             data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 240 &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConfirmation(data, userId) {
+      return data.userId == userId &&
+             data.restaurantId is string && isValidId(data.restaurantId) &&
+             data.restaurantName is string && data.restaurantName.size() >= 1 && data.restaurantName.size() <= 100 &&
+             data.cartHash is string && data.cartHash.size() >= 8 && data.cartHash.size() <= 128 &&
+             data.subtotal is int && data.subtotal >= 1 && data.subtotal <= 500000 &&
+             data.tax is int && data.tax >= 0 && data.tax <= 100000 &&
+             data.deliveryFee is int && data.deliveryFee >= 0 && data.deliveryFee <= 1000 &&
+             data.total is int && data.total >= 1 && data.total <= 600000 &&
+             data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100 &&
+             data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 240 &&
+             data.status in ['PENDING', 'USED', 'EXPIRED'] &&
+             data.requiresSecondConfirm is bool &&
+             data.secondConfirmed is bool &&
+             data.expiresAtMs is int && data.expiresAtMs > 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId == userId &&
+             data.restaurantId is string && isValidId(data.restaurantId) &&
+             data.restaurantName is string && data.restaurantName.size() >= 1 && data.restaurantName.size() <= 100 &&
+             data.confirmationId is string && isValidId(data.confirmationId) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 30 &&
+             data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500 &&
+             data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100 &&
+             data.subtotal is int && data.subtotal >= 1 && data.subtotal <= 500000 &&
+             data.tax is int && data.tax >= 0 && data.tax <= 100000 &&
+             data.deliveryFee is int && data.deliveryFee >= 0 && data.deliveryFee <= 1000 &&
+             data.total is int && data.total >= 1 && data.total <= 600000 &&
+             data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 240 &&
+             data.status in ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] &&
+             data.placedAtMs is int && data.placedAtMs > 0 &&
+             data.statusUpdatedAtMs is int && data.statusUpdatedAtMs > 0 &&
+             (!('cancelReason' in data) || data.cancelReason == null || (data.cancelReason is string && data.cancelReason.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.userId == userId &&
+             data.role in ['user', 'assistant', 'system_event'] &&
+             data.text is string && data.text.size() <= 8000 &&
+             (!('toolCalls' in data) || (data.toolCalls is list && data.toolCalls.size() <= 16)) &&
+             (!('previewConfirmationId' in data) || data.previewConfirmationId == null || (data.previewConfirmationId is string && data.previewConfirmationId.size() <= 128)) &&
+             (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128)) &&
+             (!('safetyFlag' in data) || data.safetyFlag == null || (data.safetyFlag is string && data.safetyFlag.size() <= 240)) &&
+             data.timestampMs is int && data.timestampMs > 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Collection Match Blocks (Strict Per-User Isolation) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'city', 'address', 'latitude', 'longitude', 'diet', 'allergens', 'defaultBudget', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'city', 'address', 'latitude', 'longitude', 'diet', 'allergens', 'defaultBudget', 'preferredRestaurants', 'frequentDishes', 'commonSpiceLevel', 'typicalBudget', 'completedOrdersCount', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'city', 'address', 'latitude', 'longitude', 'diet',
+                         'allergens', 'defaultBudget', 'preferredRestaurants', 'frequentDishes',
+                         'commonSpiceLevel', 'typicalBudget', 'completedOrdersCount', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Cart Items
+      match /cartItems/{dishId} {
+        allow get: if isOwner(userId) && isValidId(dishId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(dishId) &&
+                         incoming().dishId == dishId &&
+                         incoming().keys().hasAll(['userId', 'restaurantId', 'restaurantName', 'restaurantCity', 'dishId', 'dishName', 'diet', 'spiceLevel', 'allergens', 'price', 'quantity', 'prepTimeMinutes', 'etaMinutes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'restaurantId', 'restaurantName', 'restaurantCity', 'dishId', 'dishName', 'diet', 'spiceLevel', 'allergens', 'price', 'quantity', 'prepTimeMinutes', 'etaMinutes', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidCartItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(dishId) &&
+                         isValidCartItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().dishId == existing().dishId &&
+                         incoming().restaurantId == existing().restaurantId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'etaMinutes', 'notes', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(dishId);
+      }
+
+      // One-Time Confirmation Tokens
+      match /confirmations/{confirmationId} {
+        allow get: if isOwner(userId) && isValidId(confirmationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(confirmationId) &&
+                         incoming().status == 'PENDING' &&
+                         incoming().secondConfirmed == false &&
+                         incoming().keys().hasAll(['userId', 'restaurantId', 'restaurantName', 'cartHash', 'subtotal', 'tax', 'deliveryFee', 'total', 'itemCount', 'etaMinutes', 'status', 'requiresSecondConfirm', 'secondConfirmed', 'expiresAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'restaurantId', 'restaurantName', 'cartHash', 'subtotal', 'tax', 'deliveryFee', 'total', 'itemCount', 'etaMinutes', 'status', 'requiresSecondConfirm', 'secondConfirmed', 'expiresAtMs', 'createdAt', 'updatedAt']) &&
+                         isValidConfirmation(incoming(), userId);
+
+        // Terminal state lock: USED and EXPIRED cannot be mutated
+        allow update: if isOwner(userId) &&
+                         isValidId(confirmationId) &&
+                         isValidConfirmation(incoming(), userId) &&
+                         existing().status == 'PENDING' &&
+                         incoming().userId == existing().userId &&
+                         incoming().cartHash == existing().cartHash &&
+                         incoming().total == existing().total &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (incoming().status == 'PENDING' && incoming().secondConfirmed == true && incoming().diff(existing()).affectedKeys().hasOnly(['secondConfirmed', 'updatedAt'])) ||
+                           (incoming().status == 'USED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                           (incoming().status == 'EXPIRED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                         );
+
+        allow delete: if false;
+      }
+
+      // Orders with Terminal State Lock & Early Cancellation Enforcement
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(orderId) &&
+                         incoming().status == 'PLACED' &&
+                         incoming().keys().hasAll(['userId', 'restaurantId', 'restaurantName', 'confirmationId', 'items', 'itemsSummary', 'itemCount', 'subtotal', 'tax', 'deliveryFee', 'total', 'etaMinutes', 'status', 'placedAtMs', 'statusUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'restaurantId', 'restaurantName', 'confirmationId', 'items', 'itemsSummary', 'itemCount', 'subtotal', 'tax', 'deliveryFee', 'total', 'etaMinutes', 'status', 'placedAtMs', 'statusUpdatedAtMs', 'cancelReason', 'createdAt', 'updatedAt']) &&
+                         isValidOrder(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(orderId) &&
+                         isValidOrder(incoming(), userId) &&
+                         !(existing().status in ['DELIVERED', 'CANCELLED']) &&
+                         incoming().userId == existing().userId &&
+                         incoming().confirmationId == existing().confirmationId &&
+                         incoming().total == existing().total &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (
+                             incoming().status == 'CANCELLED' &&
+                             existing().status in ['PLACED', 'ACCEPTED'] &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusUpdatedAtMs', 'cancelReason', 'updatedAt'])
+                           ) ||
+                           (
+                             incoming().status != 'CANCELLED' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusUpdatedAtMs', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // Multi-Turn Chat Messages & Tool Trace
+      match /chatMessages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'role', 'text', 'timestampMs', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'role', 'text', 'toolCalls', 'previewConfirmationId', 'orderId', 'safetyFlag', 'timestampMs', 'createdAt']) &&
+                         isValidChatMessage(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         isValidChatMessage(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().role == existing().role &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'toolCalls', 'previewConfirmationId', 'orderId', 'safetyFlag']);
+
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Twiggy Genie",
+  "description": "AI-powered safe food ordering app with Gemini function calling, MCP-style tool guardrails, live cart preview, confirmation tokens, order tracking simulator, and prompt-injection defense.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
