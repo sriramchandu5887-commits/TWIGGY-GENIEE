@@ -290,6 +290,7 @@ fun ConfirmationPreviewCard(
     onConfirm: () -> Unit,
     onSecondConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    paymentSummary: String = "Cash on Delivery",
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(confirmation.id) {
@@ -405,6 +406,10 @@ fun ConfirmationPreviewCard(
                     text = "Above ₹2,000 · 2-step confirmation required",
                     isWarning = false,
                 )
+            }
+
+            if (!isUsed && !isExpired) {
+                PriceLine("Payment", paymentSummary)
             }
 
             if (!isUsed && !isExpired) {
@@ -564,9 +569,14 @@ fun OrderTimelineCard(
                         PriceLine("GST (5%)", "₹${order.tax}")
                         PriceLine("Delivery Fee", if (order.deliveryFee == 0) "FREE" else "₹${order.deliveryFee}")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Total Paid", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (order.resolvedPaymentMethod == com.example.model.PaymentMethod.CASH) "Total Due" else "Total Paid",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
                             Text("₹${order.total}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         }
+                        PriceLine("Payment", order.paymentSummary.ifBlank { order.resolvedPaymentMethod.label })
                         HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         Text(
                             text = "Token: ${order.confirmationId.ifBlank { "Verified" }}",

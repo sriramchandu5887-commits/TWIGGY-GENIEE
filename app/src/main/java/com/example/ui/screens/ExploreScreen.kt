@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -52,9 +58,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -62,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.DishEntity
 import com.example.data.local.RestaurantEntity
@@ -131,18 +140,97 @@ fun ExploreScreen(
         }
     }
 
+    val openCount = remember(filteredRestaurants, nowMin) {
+        filteredRestaurants.count { item ->
+            val r = item.restaurant
+            r.isOpen && EtaCalculator.isRestaurantOpen(r.openTime, r.closeTime, nowMin)
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text(
-                text = "Explore ${filters.selectedCity ?: "All Cities"}",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "${filteredRestaurants.size} of $totalRestaurants restaurants · $totalDishes dishes · Delivering to ${profile.city}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                ),
+                            ),
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Explore ${filters.selectedCity ?: "All Cities"}",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    DietBadge(profile.dietType, showLabel = true)
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (openCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error),
+                                )
+                                Text(
+                                    text = "$openCount open · ${filteredRestaurants.size}/$totalRestaurants spots · $totalDishes dishes",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Delivering to ${profile.city}${if (profile.allergens.isNotEmpty()) " · Filtering out ${profile.allergens.joinToString(", ")}" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
             if (usingDaytimePreview) {
                 Spacer(Modifier.height(6.dp))
                 SafetyPill(
@@ -249,7 +337,11 @@ fun ExploreScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(filteredRestaurants, key = { it.restaurant.id }) { item ->
+                    items(
+                        items = filteredRestaurants,
+                        key = { it.restaurant.id },
+                        contentType = { "restaurant_card" },
+                    ) { item ->
                         val rest = item.restaurant
                         val isOpen = rest.isOpen && EtaCalculator.isRestaurantOpen(rest.openTime, rest.closeTime, nowMin)
                         RestaurantCard(
@@ -264,40 +356,47 @@ fun ExploreScreen(
             }
         }
 
-        if (cartItems.isNotEmpty()) {
-            val totalQty = cartItems.sumOf { it.quantity }
-            val subtotal = cartItems.sumOf { it.price * it.quantity }
-            Surface(
-                color = MaterialTheme.colorScheme.secondary,
-                shape = RoundedCornerShape(16.dp),
-                onClick = onOpenCartTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("explore_mini_cart_bar"),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        AnimatedVisibility(
+            visible = cartItems.isNotEmpty(),
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+        ) {
+            if (cartItems.isNotEmpty()) {
+                val totalQty = cartItems.sumOf { it.quantity }
+                val subtotal = cartItems.sumOf { it.price * it.quantity }
+                Surface(
+                    color = MaterialTheme.colorScheme.secondary,
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 4.dp,
+                    onClick = onOpenCartTab,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("explore_mini_cart_bar"),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary, modifier = Modifier.size(18.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "$totalQty item${if (totalQty == 1) "" else "s"} · ${cartItems.first().restaurantName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "$totalQty item${if (totalQty == 1) "" else "s"} · ${cartItems.first().restaurantName}",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "₹$subtotal · View Cart →",
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "₹$subtotal · View Cart →",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondary,
-                    )
                 }
             }
         }
@@ -312,13 +411,22 @@ private fun RestaurantCard(
     isOpen: Boolean,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     val imageRes = if (restaurant.imageKey == "asian") R.drawable.img_cuisine_asian else R.drawable.img_cuisine_indian
+    val imageRequest = remember(context, imageRes) {
+        ImageRequest.Builder(context)
+            .data(imageRes)
+            .size(640, 300)
+            .crossfade(true)
+            .build()
+    }
     val previewPainter = if (LocalInspectionMode.current) painterResource(imageRes) else null
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+        shadowElevation = 2.dp,
         tonalElevation = 1.dp,
         onClick = onClick,
         modifier = Modifier
@@ -332,7 +440,7 @@ private fun RestaurantCard(
                     .aspectRatio(16f / 7.5f),
             ) {
                 AsyncImage(
-                    model = imageRes,
+                    model = imageRequest,
                     contentDescription = "${restaurant.name} food photo",
                     placeholder = previewPainter,
                     error = previewPainter,
@@ -402,18 +510,37 @@ private fun RestaurantCard(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = restaurant.cuisine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                     Text(
-                        text = "${restaurant.cuisine} · ${restaurant.city}",
+                        text = restaurant.city,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isOpen) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error),
+                    )
                     Icon(
                         imageVector = Icons.Filled.Schedule,
                         contentDescription = "Restaurant timings",
@@ -421,7 +548,7 @@ private fun RestaurantCard(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "${restaurant.openHoursLabel} · ${if (isOpen) "Open" else "Closed"}",
+                        text = if (isOpen) "Open · ${restaurant.openHoursLabel}" else "Closed",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = if (isOpen) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
@@ -691,6 +818,56 @@ private fun MenuSheetContent(
 
         Spacer(Modifier.height(10.dp))
 
+        if (dishes.isNotEmpty()) {
+            val (safeDishCount, blockedDishCount) = remember(dishes, profile, isOpen, isCrossCity) {
+                var safe = 0
+                dishes.forEach { d ->
+                    val dietOk = DietGuard.isCompatible(profile.dietType, DietType.fromWire(d.diet))
+                    val noAllergen = DietGuard.allergenConflicts(profile.allergens, d.allergens).isEmpty()
+                    if (!isCrossCity && isOpen && d.available && dietOk && noAllergen) safe++
+                }
+                safe to (dishes.size - safe)
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondary),
+                    )
+                    Text(
+                        text = "$safeDishCount safe",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    Text("·", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (blockedDishCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline),
+                    )
+                    Text(
+                        text = "$blockedDishCount blocked",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (blockedDishCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
         if (dishes.isEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -706,7 +883,11 @@ private fun MenuSheetContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            items(dishes, key = { it.id }) { dish ->
+            items(
+                items = dishes,
+                key = { it.id },
+                contentType = { "dish_item" },
+            ) { dish ->
                 val dishDiet = DietType.fromWire(dish.diet)
                 val dietOk = DietGuard.isCompatible(profile.dietType, dishDiet)
                 val allergenConflicts = DietGuard.allergenConflicts(profile.allergens, dish.allergens)

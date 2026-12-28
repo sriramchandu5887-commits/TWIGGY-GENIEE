@@ -101,4 +101,33 @@ class TwiggyGuardrailsTest {
         assertEquals(setOf("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"), cities)
         assertTrue("Expected at least 25 eval intents", SeedDataset.evalIntents.size >= 25)
     }
+
+    @Test
+    fun paymentValidator_checksUpiCardsAndMasksSafely() {
+        assertTrue(com.example.model.PaymentValidator.isValidUpiId("sriram.chandu@okaxis"))
+        assertTrue(com.example.model.PaymentValidator.isValidUpiId("user_99@ybl"))
+        assertFalse(com.example.model.PaymentValidator.isValidUpiId("not-a-upi"))
+        assertFalse(com.example.model.PaymentValidator.isValidUpiId("@okaxis"))
+
+        assertTrue(com.example.model.PaymentValidator.isValidCardNumber("4242 4242 4242 4242"))
+        assertFalse(com.example.model.PaymentValidator.isValidCardNumber("4242 4242 4242 4241"))
+        assertEquals("Visa", com.example.model.PaymentValidator.detectCardBrand("4242424242424242"))
+        assertEquals("Mastercard", com.example.model.PaymentValidator.detectCardBrand("5500000000000004"))
+        assertEquals("RuPay", com.example.model.PaymentValidator.detectCardBrand("6521000000000000"))
+
+        assertTrue(com.example.model.PaymentValidator.isValidExpiry("12/29", nowYearTwoDigits = 26, nowMonth = 12))
+        assertFalse(com.example.model.PaymentValidator.isValidExpiry("11/26", nowYearTwoDigits = 26, nowMonth = 12))
+        assertFalse(com.example.model.PaymentValidator.isValidExpiry("13/29", nowYearTwoDigits = 26, nowMonth = 12))
+
+        assertTrue(com.example.model.PaymentValidator.isValidCvv("123", "4242424242424242"))
+        assertFalse(com.example.model.PaymentValidator.isValidCvv("12", "4242424242424242"))
+        assertTrue(com.example.model.PaymentValidator.isValidCvv("1234", "378282246310005"))
+
+        val masked = com.example.model.PaymentValidator.buildSafeSummary(
+            com.example.model.PaymentMethod.CREDIT_CARD,
+            cardNumber = "4242 4242 4242 4242",
+        )
+        assertEquals("Credit Card · Visa •••• 4242", masked)
+        assertFalse(masked.contains("4242 4242"))
+    }
 }

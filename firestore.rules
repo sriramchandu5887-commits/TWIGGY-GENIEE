@@ -114,6 +114,8 @@ service cloud.firestore {
              data.placedAtMs is int && data.placedAtMs > 0 &&
              data.statusUpdatedAtMs is int && data.statusUpdatedAtMs > 0 &&
              (!('cancelReason' in data) || data.cancelReason == null || (data.cancelReason is string && data.cancelReason.size() <= 200)) &&
+             (!('paymentMethod' in data) || data.paymentMethod in ['UPI', 'CASH', 'DEBIT_CARD', 'CREDIT_CARD']) &&
+             (!('paymentSummary' in data) || (data.paymentSummary is string && data.paymentSummary.size() >= 1 && data.paymentSummary.size() <= 80)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -218,7 +220,7 @@ service cloud.firestore {
                          isValidId(orderId) &&
                          incoming().status == 'PLACED' &&
                          incoming().keys().hasAll(['userId', 'restaurantId', 'restaurantName', 'confirmationId', 'items', 'itemsSummary', 'itemCount', 'subtotal', 'tax', 'deliveryFee', 'total', 'etaMinutes', 'status', 'placedAtMs', 'statusUpdatedAtMs', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'restaurantId', 'restaurantName', 'confirmationId', 'items', 'itemsSummary', 'itemCount', 'subtotal', 'tax', 'deliveryFee', 'total', 'etaMinutes', 'status', 'placedAtMs', 'statusUpdatedAtMs', 'cancelReason', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'restaurantId', 'restaurantName', 'confirmationId', 'items', 'itemsSummary', 'itemCount', 'subtotal', 'tax', 'deliveryFee', 'total', 'etaMinutes', 'status', 'placedAtMs', 'statusUpdatedAtMs', 'cancelReason', 'paymentMethod', 'paymentSummary', 'createdAt', 'updatedAt']) &&
                          isValidOrder(incoming(), userId);
 
         allow update: if isOwner(userId) &&

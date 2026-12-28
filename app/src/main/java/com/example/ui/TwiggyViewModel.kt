@@ -33,6 +33,7 @@ import com.example.model.EtaCalculator
 import com.example.model.OrderDoc
 import com.example.model.ToolCallTrace
 import com.example.model.UserProfile
+import com.example.ui.components.PaymentSelectionState
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -43,6 +44,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -152,10 +156,33 @@ class TwiggyViewModel(
     private val _allDishes = MutableStateFlow<List<DishEntity>>(emptyList())
     val allDishes: StateFlow<List<DishEntity>> = _allDishes.asStateFlow()
 
+    val totalDishCount: StateFlow<Int> = _allDishes
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    private val _dishesByRestaurant = _allDishes
+        .map { list -> list.groupBy { it.restaurantId } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
     private val _inFlightDishIds = MutableStateFlow<Set<String>>(emptySet())
     val inFlightDishIds: StateFlow<Set<String>> = _inFlightDishIds.asStateFlow()
 
+    private val _paymentState = MutableStateFlow(PaymentSelectionState())
+    val paymentState: StateFlow<PaymentSelectionState> = _paymentState.asStateFlow()
+
     val simulationSpeed: StateFlow<Int> = orderSimulator.speedMultiplier
+
+    val filteredRestaurants: StateFlow<List<RestaurantExploreItem>> = combine(
+        restaurants,
+        _dishesByRestaurant,
+        _exploreFilters,
+        _profile,
+    ) { restList, dishesByRest, filters, userProfile ->
+        computeFilteredRestaurants(restList, dishesByRest, filters, userProfile)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // In-session conversation history for Gemini multi-turn tool calling
     private val geminiHistory = mutableListOf<Content>()
@@ -205,6 +232,10 @@ class TwiggyViewModel(
 
     fun updateFilters(transform: (ExploreFilters) -> ExploreFilters) {
         _exploreFilters.update(transform)
+    }
+
+    fun updatePaymentState(transform: (PaymentSelectionState) -> PaymentSelectionState) {
+        _paymentState.update(transform)
     }
 
     fun openRestaurantMenu(restaurant: RestaurantEntity) {
@@ -363,18 +394,34 @@ class TwiggyViewModel(
         secondConfirmed: Boolean = false,
         onSuccess: () -> Unit = {},
     ) {
+        val payment = _paymentState.value
+        val paymentError = payment.validationError()
+        if (paymentError != null) {
+            setBanner(paymentError, isError = true, safetyTag = "PAYMENT")
+            return
+        }
+        val selectedMethod = payment.method.wireValue
+        val selectedSummary = payment.safeSummary()
         viewModelScope.launch {
-            val res = mcpTools.placeOrder(uid, _profile.value, confirmationId, secondConfirmed)
+            val res = mcpTools.placeOrder(
+                uid = uid,
+                profile = _profile.value,
+                confirmationId = confirmationId,
+                secondConfirmed = secondConfirmed,
+                paymentMethod = selectedMethod,
+                paymentSummary = selectedSummary,
+            )
             if (res.ok) {
                 val oid = res.payload.optString("orderId")
                 val rName = res.payload.optString("restaurantName")
                 val total = res.payload.optInt("total")
-                setBanner("Order $oid placed at $rName (₹$total)!", safetyTag = "PLACED")
+                _paymentState.update { it.clearSensitiveFields() }
+                setBanner("Order $oid placed at $rName (₹$total · $selectedSummary)!", safetyTag = "PLACED")
                 commerceRepo.saveChatMessage(
                     uid = uid,
                     role = "assistant",
-                    text = "Order confirmed! Placed at $rName for ₹$total. Live tracking updates will appear right here.",
-                    toolCalls = listOf(res.toTrace("confirmationId=$confirmationId")),
+                    text = "Order confirmed! Placed at $rName for ₹$total via $selectedSummary. Live tracking updates will appear right here.",
+                    toolCalls = listOf(res.toTrace("confirmationId=$confirmationId, payment=$selectedMethod")),
                     orderId = oid,
                     safetyFlag = res.safetyFlag,
                 )
@@ -765,16 +812,17 @@ search_restaurants · get_menu · add_to_cart · view_cart · preview_order · p
         )
     }
 
-    fun filteredRestaurantsWithSafeCounts(
+    private fun computeFilteredRestaurants(
         restaurants: List<RestaurantEntity>,
-        dishes: List<DishEntity>,
+        dishesByRest: Map<String, List<DishEntity>>,
         filters: ExploreFilters,
         profile: UserProfile,
     ): List<RestaurantExploreItem> {
         val nowMin = TwiggyMcpTools.effectiveOrderClockMinute()
         val effectiveDiet = filters.dietFilter ?: profile.dietType
         val maxPrice = filters.maxPrice ?: profile.defaultBudget
-        val dishesByRest = dishes.groupBy { it.restaurantId }
+        val normalizedAllergens = profile.allergens.map { DietGuard.normalizeAllergen(it) }.filter { it.isNotBlank() }.toSet()
+        val qLower = filters.query.trim().lowercase()
 
         return restaurants
             .filter { filters.selectedCity == null || it.city.equals(filters.selectedCity, ignoreCase = true) }
@@ -782,13 +830,12 @@ search_restaurants · get_menu · add_to_cart · view_cart · preview_order · p
             .filter { filters.minRating == null || it.rating >= filters.minRating }
             .filter { !filters.openOnly || (it.isOpen && EtaCalculator.isRestaurantOpen(it.openTime, it.closeTime, nowMin)) }
             .filter { r ->
-                if (filters.query.isBlank()) true
+                if (qLower.isEmpty()) true
                 else {
-                    val q = filters.query.trim().lowercase()
-                    r.name.lowercase().contains(q) ||
-                        r.cuisine.lowercase().contains(q) ||
-                        r.city.lowercase().contains(q) ||
-                        (dishesByRest[r.id]?.any { it.name.lowercase().contains(q) } == true)
+                    r.name.contains(qLower, ignoreCase = true) ||
+                        r.cuisine.contains(qLower, ignoreCase = true) ||
+                        r.city.contains(qLower, ignoreCase = true) ||
+                        (dishesByRest[r.id]?.any { it.name.contains(qLower, ignoreCase = true) } == true)
                 }
             }
             .sortedWith(
@@ -798,13 +845,17 @@ search_restaurants · get_menu · add_to_cart · view_cart · preview_order · p
             )
             .map { r ->
                 val rDishes = dishesByRest[r.id].orEmpty()
+                val travelEtaBase = if (filters.maxEta != null) {
+                    val dist = EtaCalculator.distanceKm(profile.latitude, profile.longitude, r.latitude, r.longitude)
+                    kotlin.math.max(5, kotlin.math.round(dist * 3.5 + 3.0).toInt())
+                } else 0
                 val safeCount = rDishes.count { d ->
                     d.available &&
-                        DietGuard.isCompatible(effectiveDiet, DietType.fromWire(d.diet)) &&
-                        DietGuard.allergenConflicts(profile.allergens, d.allergens).isEmpty() &&
                         d.price <= maxPrice &&
                         (filters.minSpice == null || d.spiceLevel >= filters.minSpice) &&
-                        (filters.maxEta == null || EtaCalculator.estimateMinutes(d.prepTimeMinutes, profile.latitude, profile.longitude, r.latitude, r.longitude) <= filters.maxEta)
+                        DietGuard.isCompatible(effectiveDiet, DietType.fromWire(d.diet)) &&
+                        (normalizedAllergens.isEmpty() || d.allergens.none { DietGuard.normalizeAllergen(it) in normalizedAllergens }) &&
+                        (filters.maxEta == null || (d.prepTimeMinutes + travelEtaBase) <= filters.maxEta)
                 }
                 RestaurantExploreItem(r, safeCount, rDishes.size)
             }

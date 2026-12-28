@@ -530,6 +530,8 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
                 )
 
                 // Create order record
+                val safePaymentMethod = com.example.model.PaymentMethod.fromWire(orderDraft.paymentMethod).wireValue
+                val safePaymentSummary = orderDraft.paymentSummary.trim().ifBlank { "Cash on Delivery" }.take(80)
                 val orderPayload = mapOf(
                     "userId" to uid,
                     "restaurantId" to orderDraft.restaurantId,
@@ -546,6 +548,8 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
                     "status" to OrderStatus.PLACED.wireValue,
                     "placedAtMs" to nowMs,
                     "statusUpdatedAtMs" to nowMs,
+                    "paymentMethod" to safePaymentMethod,
+                    "paymentSummary" to safePaymentSummary,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )

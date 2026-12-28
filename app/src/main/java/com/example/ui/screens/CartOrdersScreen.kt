@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SupportAgent
@@ -28,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -53,6 +56,8 @@ import com.example.model.OrderDoc
 import com.example.ui.components.ConfirmationPreviewCard
 import com.example.ui.components.DietBadge
 import com.example.ui.components.OrderTimelineCard
+import com.example.ui.components.PaymentMethodSelectorCard
+import com.example.ui.components.PaymentSelectionState
 
 @Composable
 fun CartOrdersScreen(
@@ -60,10 +65,12 @@ fun CartOrdersScreen(
     cartItems: List<CartItemDoc>,
     confirmations: List<ConfirmationDoc>,
     orders: List<OrderDoc>,
+    paymentState: PaymentSelectionState,
     simulationSpeed: Int,
     selectedSection: Int,
     onSelectSection: (Int) -> Unit,
     onUpdateQuantity: (String, Int) -> Unit,
+    onUpdatePaymentState: ((PaymentSelectionState) -> PaymentSelectionState) -> Unit,
     onClearCart: () -> Unit,
     onPreviewOrder: () -> Unit,
     onConfirmOrder: (String) -> Unit,
@@ -115,9 +122,22 @@ fun CartOrdersScreen(
         if (selectedSection == 0) {
             if (cartItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.ShoppingBag, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
-                        Text("Your cart is empty", style = MaterialTheme.typography.titleMedium)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(88.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.ShoppingBag,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(42.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Text("Your cart is empty", style = MaterialTheme.typography.titleLarge)
                         Text(
                             "Ask Genie or browse Explore to add safe dishes.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -126,6 +146,7 @@ fun CartOrdersScreen(
                         Spacer(Modifier.height(4.dp))
                         Button(
                             onClick = onExplore,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.testTag("empty_cart_explore_button"),
                         ) {
                             Text("Browse Restaurants")
@@ -133,31 +154,86 @@ fun CartOrdersScreen(
                     }
                 }
             } else {
+                val itemCount = cartItems.sumOf { it.quantity }
+                val subtotal = cartItems.sumOf { it.price * it.quantity }
+                val freeDeliveryThreshold = 799
+                val remainingForFree = (freeDeliveryThreshold - subtotal).coerceAtLeast(0)
+                val deliveryProgress = (subtotal.toFloat() / freeDeliveryThreshold.toFloat()).coerceIn(0f, 1f)
+
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    item(key = "cart_summary_header", contentType = "cart_summary") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            tonalElevation = 1.dp,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = cartItems.first().restaurantName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            TextButton(onClick = onClearCart) {
-                                Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Clear")
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cartItems.first().restaurantName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$itemCount item${if (itemCount == 1) "" else "s"} · Subtotal ₹$subtotal",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    TextButton(onClick = onClearCart) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Clear")
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LocalShipping,
+                                        contentDescription = null,
+                                        tint = if (remainingForFree == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = if (remainingForFree == 0) "FREE delivery unlocked!" else "Add ₹$remainingForFree more for FREE delivery",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (remainingForFree == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { deliveryProgress },
+                                    color = if (remainingForFree == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                                )
                             }
                         }
                     }
 
-                    items(cartItems, key = { it.dishId }) { item ->
+                    items(
+                        items = cartItems,
+                        key = { it.dishId },
+                        contentType = { "cart_item" },
+                    ) { item ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             shape = RoundedCornerShape(16.dp),
@@ -203,8 +279,15 @@ fun CartOrdersScreen(
                         }
                     }
 
+                    item(key = "payment_selector", contentType = "payment_selector") {
+                        PaymentMethodSelectorCard(
+                            state = paymentState,
+                            onStateChange = onUpdatePaymentState,
+                        )
+                    }
+
                     if (hasStalePreview) {
-                        item {
+                        item(key = "stale_preview_notice", contentType = "notice") {
                             Text(
                                 text = "Your cart changed since the last preview. Tap Preview Order below to refresh your total.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -213,7 +296,7 @@ fun CartOrdersScreen(
                         }
                     }
 
-                    item {
+                    item(key = "preview_order_cta", contentType = "cta") {
                         Button(
                             onClick = onPreviewOrder,
                             shape = RoundedCornerShape(14.dp),
@@ -227,9 +310,10 @@ fun CartOrdersScreen(
                     }
 
                     if (activeConfirmation != null) {
-                        item {
+                        item(key = "active_confirmation_${activeConfirmation.id}", contentType = "confirmation") {
                             ConfirmationPreviewCard(
                                 confirmation = activeConfirmation,
+                                paymentSummary = paymentState.safeSummary(),
                                 onConfirm = { onConfirmOrder(activeConfirmation.id) },
                                 onSecondConfirm = { onSecondConfirmOrder(activeConfirmation.id) },
                             )
@@ -309,7 +393,11 @@ fun CartOrdersScreen(
                         }
                     }
                 } else {
-                    items(orders, key = { it.id }) { order ->
+                    items(
+                        items = orders,
+                        key = { it.id },
+                        contentType = { "order_card" },
+                    ) { order ->
                         OrderTimelineCard(
                             order = order,
                             onCancel = { onCancelOrder(order.id) },

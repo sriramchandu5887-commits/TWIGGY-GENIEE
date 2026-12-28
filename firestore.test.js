@@ -289,3 +289,53 @@ test("Orders enforce early-stage cancellation and terminal DELIVERED lock", asyn
     })
   );
 });
+
+test("Orders validate paymentMethod enum, masked paymentSummary, and prevent tampering after creation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const baseOrder = {
+    userId: ALICE_UID,
+    restaurantId: "r_01",
+    restaurantName: "Spice Garden",
+    confirmationId: "cfm_pay1",
+    items: [{ dishId: "d_101", dishName: "Ghee Roast Paneer Bowl", quantity: 1, price: 249 }],
+    itemsSummary: "1x Ghee Roast Paneer Bowl",
+    itemCount: 1,
+    subtotal: 249,
+    tax: 12,
+    deliveryFee: 30,
+    total: 291,
+    etaMinutes: 26,
+    status: "PLACED",
+    placedAtMs: Date.now() - 2000,
+    statusUpdatedAtMs: Date.now() - 2000,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_upi").set({
+      ...baseOrder,
+      paymentMethod: "UPI",
+      paymentSummary: "UPI · alice@okaxis",
+    })
+  );
+
+  // Invalid paymentMethod rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_bad").set({
+      ...baseOrder,
+      paymentMethod: "CRYPTO",
+      paymentSummary: "Wallet",
+    })
+  );
+
+  // Payment method immutable after placement
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_upi").update({
+      paymentMethod: "CASH",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

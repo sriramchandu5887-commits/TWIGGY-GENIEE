@@ -215,6 +215,12 @@ class TwiggyMcpTools(
             .filter { cuisine.isNullOrBlank() || it.cuisine.contains(cuisine, ignoreCase = true) }
             .filter { minRating == null || it.rating >= minRating }
 
+        val dishesByRestaurant = if (allRestaurants.isEmpty()) {
+            emptyMap()
+        } else {
+            catalogDao.getAllDishes().groupBy { it.restaurantId }
+        }
+
         var injectionDetectedCount = 0
         val matchesJson = JSONArray()
 
@@ -223,7 +229,7 @@ class TwiggyMcpTools(
             if (!includeClosed && !isOpen) continue
 
             val distKm = EtaCalculator.distanceKm(profile.latitude, profile.longitude, restaurant.latitude, restaurant.longitude)
-            val dishes = catalogDao.getDishesForRestaurant(restaurant.id)
+            val dishes = dishesByRestaurant[restaurant.id].orEmpty()
 
             val safeDishes = dishes.filter { dish ->
                 if (!dish.available) return@filter false
@@ -658,6 +664,8 @@ class TwiggyMcpTools(
         profile: UserProfile,
         confirmationId: String?,
         secondConfirmed: Boolean = false,
+        paymentMethod: String = "CASH",
+        paymentSummary: String = "Cash on Delivery",
     ): McpToolResult {
         val start = System.currentTimeMillis()
         if (uid.isBlank()) return errorResult("place_order", McpErrorCode.UNAUTHORIZED, "Sign in required.", start)
@@ -716,6 +724,8 @@ class TwiggyMcpTools(
         val cartHash = CartHasher.hash(uid, restaurant.id, snapshots)
 
         val summary = snapshots.joinToString(", ") { "${it.quantity}x ${it.dishName}" }.take(500)
+        val safePaymentMethod = com.example.model.PaymentMethod.fromWire(paymentMethod).wireValue
+        val safePaymentSummary = paymentSummary.trim().ifBlank { "Cash on Delivery" }.take(80)
         val draftOrder = OrderDoc(
             userId = uid,
             restaurantId = restaurant.id,
@@ -729,6 +739,8 @@ class TwiggyMcpTools(
             deliveryFee = pricing.deliveryFee,
             total = pricing.total,
             etaMinutes = eta,
+            paymentMethod = safePaymentMethod,
+            paymentSummary = safePaymentSummary,
         )
 
         val placed = commerceRepo.atomicPlaceOrder(
@@ -768,6 +780,8 @@ class TwiggyMcpTools(
                 put("total", order.total)
                 put("etaMinutes", order.etaMinutes)
                 put("itemsSummary", order.itemsSummary)
+                put("paymentMethod", order.paymentMethod)
+                put("paymentSummary", order.paymentSummary)
                 put("confirmationConsumed", confirmationId.trim())
             },
             latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
@@ -908,6 +922,9 @@ class TwiggyMcpTools(
             }
             if (key == "all" || key == "fees_gst") {
                 put("fees_gst", "GST is 5% of subtotal. Delivery is ₹25–₹75 based on distance, and FREE on orders of ₹799 or above.")
+            }
+            if (key == "all" || key == "payment" || key == "payments") {
+                put("payments", "Supported payment options in checkout: UPI ID (e.g. name@okaxis), Cash on Delivery (COD), Debit Card, and Credit Card. For security, full card numbers and CVVs are never stored.")
             }
             if (key == "all" || key == "hours_cities") {
                 put("hours_cities", "Twiggy operates across 6 cities (Bengaluru, Mumbai, Delhi, Hyderabad, Pune, Chennai) with 120 restaurants and 3,000 dishes. Regular hours are 10:00–23:00 and late-night venues run 18:00–02:00.")

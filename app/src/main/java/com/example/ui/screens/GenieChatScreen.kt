@@ -6,6 +6,11 @@ import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -32,18 +37,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -102,6 +114,7 @@ fun GenieChatScreen(
     onCancelOrder: (String) -> Unit,
     onOpenCartTab: () -> Unit,
     modifier: Modifier = Modifier,
+    paymentSummary: String = "Cash on Delivery",
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
@@ -206,77 +219,109 @@ fun GenieChatScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Slim Header bar showing active guardrails
+        // Polished Header bar with Genie avatar, online dot, and active guardrails
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Twiggy Genie",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "AI Order & Customer Support Assistant",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(44.dp),
                     ) {
-                        DietBadge(profile.dietType)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "Twiggy Genie assistant",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "· ${profile.city} · ≤ ₹${profile.defaultBudget}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "Twiggy Genie",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
-                        if (profile.allergens.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.secondary),
+                            )
                             Text(
-                                text = "· No ${profile.allergens.joinToString("/")}",
+                                text = "AI Order & Customer Support",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            DietBadge(profile.dietType)
+                            Text(
+                                text = "· ${profile.city} · ≤ ₹${profile.defaultBudget}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (profile.allergens.isNotEmpty()) {
+                                Text(
+                                    text = "· No ${profile.allergens.joinToString("/")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            voiceRepliesEnabled = !voiceRepliesEnabled
+                            if (!voiceRepliesEnabled) voiceAssistant.stopSpeaking()
+                        },
+                        modifier = Modifier.testTag("voice_output_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (voiceRepliesEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = if (voiceRepliesEnabled) "Mute voice replies" else "Speak replies aloud",
+                            tint = if (voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                voiceAssistant.stopSpeaking()
+                                onClearChat()
+                            },
+                            modifier = Modifier.testTag("clear_chat_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Clear conversation",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
-                IconButton(
-                    onClick = {
-                        voiceRepliesEnabled = !voiceRepliesEnabled
-                        if (!voiceRepliesEnabled) voiceAssistant.stopSpeaking()
-                    },
-                    modifier = Modifier.testTag("voice_output_toggle_button"),
-                ) {
-                    Icon(
-                        imageVector = if (voiceRepliesEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                        contentDescription = if (voiceRepliesEnabled) "Mute voice replies" else "Speak replies aloud",
-                        tint = if (voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (messages.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            voiceAssistant.stopSpeaking()
-                            onClearChat()
-                        },
-                        modifier = Modifier.testTag("clear_chat_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Clear conversation",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    thickness = 0.5.dp,
+                )
             }
         }
 
@@ -299,6 +344,7 @@ fun GenieChatScreen(
                     items(
                         items = messages,
                         key = { it.id.ifBlank { "${it.timestampMs}_${it.role}_${it.text.hashCode()}" } },
+                        contentType = { it.role },
                     ) { msg ->
                         when (msg.role) {
                             "user" -> UserBubble(msg.text)
@@ -309,6 +355,7 @@ fun GenieChatScreen(
                                 safetyFlag = msg.safetyFlag,
                                 preview = msg.previewConfirmationId?.let { confirmationsById[it] },
                                 order = msg.orderId?.let { ordersById[it] },
+                                paymentSummary = paymentSummary,
                                 onConfirmOrder = onConfirmOrder,
                                 onSecondConfirmOrder = onSecondConfirmOrder,
                                 onCancelOrder = onCancelOrder,
@@ -323,7 +370,7 @@ fun GenieChatScreen(
                     }
 
                     if (genieState.isSending) {
-                        item(key = "streaming_assistant") {
+                        item(key = "streaming_assistant", contentType = "streaming") {
                             AssistantBubble(
                                 text = genieState.streamingText.ifBlank { "Checking safe menus & guardrails..." },
                                 traces = genieState.activeTraces,
@@ -342,39 +389,47 @@ fun GenieChatScreen(
         }
 
         // Persistent Mini Cart Bar when cart has items
-        if (cartItems.isNotEmpty()) {
-            val totalQty = cartItems.sumOf { it.quantity }
-            val subtotal = cartItems.sumOf { it.price * it.quantity }
-            Surface(
-                color = MaterialTheme.colorScheme.secondary,
-                shape = RoundedCornerShape(16.dp),
-                onClick = onOpenCartTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .testTag("mini_cart_bar"),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        AnimatedVisibility(
+            visible = cartItems.isNotEmpty(),
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+        ) {
+            if (cartItems.isNotEmpty()) {
+                val totalQty = cartItems.sumOf { it.quantity }
+                val subtotal = cartItems.sumOf { it.price * it.quantity }
+                Surface(
+                    color = MaterialTheme.colorScheme.secondary,
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 4.dp,
+                    onClick = onOpenCartTab,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("mini_cart_bar"),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary, modifier = Modifier.size(18.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "$totalQty item${if (totalQty == 1) "" else "s"} · ${cartItems.first().restaurantName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "$totalQty item${if (totalQty == 1) "" else "s"} · ${cartItems.first().restaurantName}",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "₹$subtotal · View Cart →",
+                            style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = "₹$subtotal · View Cart →",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondary,
-                    )
                 }
             }
         }
@@ -488,97 +543,109 @@ fun GenieChatScreen(
         }
 
         // Rounded Pill Chat Composer + AI Voice Mic Button
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                placeholder = { Text("Ask or speak: spicy veg under ₹300…") },
-                singleLine = false,
-                maxLines = 3,
-                shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (inputText.isNotBlank() && !genieState.isSending) {
-                            sendTracked(inputText)
-                            inputText = ""
-                        }
-                    },
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_input_field"),
-            )
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer,
-                shape = CircleShape,
-                onClick = {
-                    if (genieState.isSending) return@Surface
-                    if (isListening) {
-                        voiceAssistant.stopListening()
-                    } else {
-                        val hasMic = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasMic) {
-                            startVoiceInput()
-                        } else {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("voice_mic_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        contentDescription = if (isListening) "Stop listening" else "Voice assistant microphone",
-                        tint = if (isListening) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(20.dp),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    thickness = 0.5.dp,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = { Text("Ask or speak: spicy veg under ₹300…") },
+                        singleLine = false,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (inputText.isNotBlank() && !genieState.isSending) {
+                                    sendTracked(inputText)
+                                    inputText = ""
+                                }
+                            },
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_input_field"),
                     )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                color = if (inputText.isNotBlank() && !genieState.isSending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = CircleShape,
-                onClick = {
-                    if (inputText.isNotBlank() && !genieState.isSending) {
-                        sendTracked(inputText)
-                        inputText = ""
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer,
+                        shape = CircleShape,
+                        onClick = {
+                            if (genieState.isSending) return@Surface
+                            if (isListening) {
+                                voiceAssistant.stopListening()
+                            } else {
+                                val hasMic = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasMic) {
+                                    startVoiceInput()
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_mic_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isListening) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                contentDescription = if (isListening) "Stop listening" else "Voice assistant microphone",
+                                tint = if (isListening) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
-                },
-                modifier = Modifier
-                    .size(50.dp)
-                    .testTag("send_chat_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (genieState.isSending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send message",
-                            tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = if (inputText.isNotBlank() && !genieState.isSending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = CircleShape,
+                        onClick = {
+                            if (inputText.isNotBlank() && !genieState.isSending) {
+                                sendTracked(inputText)
+                                inputText = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("send_chat_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (genieState.isSending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send message",
+                                    tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -635,7 +702,17 @@ private fun GenieEmptyWelcome(
                 textAlign = TextAlign.Center,
             )
         }
-        items(starterPrompts) { prompt ->
+        items(
+            items = starterPrompts,
+            contentType = { "starter_prompt" },
+        ) { prompt ->
+            val leadingIcon = when {
+                prompt.contains("track", ignoreCase = true) -> Icons.Filled.LocalShipping
+                prompt.contains("policy", ignoreCase = true) || prompt.contains("refund", ignoreCase = true) -> Icons.AutoMirrored.Filled.HelpOutline
+                prompt.contains("support", ignoreCase = true) || prompt.contains("issue", ignoreCase = true) -> Icons.Filled.SupportAgent
+                prompt.contains("usual", ignoreCase = true) || prompt.contains("safe dishes", ignoreCase = true) -> Icons.Filled.Restaurant
+                else -> Icons.Filled.AutoAwesome
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 shape = RoundedCornerShape(16.dp),
@@ -643,12 +720,32 @@ private fun GenieEmptyWelcome(
                 onClick = { onPickPrompt(prompt) },
                 modifier = Modifier.fillMaxWidth().widthIn(max = 540.dp),
             ) {
-                Text(
-                    text = prompt,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = leadingIcon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = prompt,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -685,6 +782,7 @@ private fun AssistantBubble(
     onCancelOrder: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
     onAskHelp: (OrderDoc) -> Unit = {},
+    paymentSummary: String = "Cash on Delivery",
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -735,6 +833,7 @@ private fun AssistantBubble(
         if (preview != null) {
             ConfirmationPreviewCard(
                 confirmation = preview,
+                paymentSummary = paymentSummary,
                 onConfirm = { onConfirmOrder(preview.id) },
                 onSecondConfirm = { onSecondConfirmOrder(preview.id) },
             )

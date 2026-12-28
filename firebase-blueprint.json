@@ -94,6 +94,8 @@
         "placedAtMs": { "type": "integer" },
         "statusUpdatedAtMs": { "type": "integer" },
         "cancelReason": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "CASH", "DEBIT_CARD", "CREDIT_CARD"], "description": "Selected payment method." },
+        "paymentSummary": { "type": "string", "description": "Masked non-sensitive payment label (e.g. UPI handle or Card last 4 digits)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

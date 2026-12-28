@@ -61,6 +61,87 @@ enum class ConfirmationStatus(val wireValue: String) {
     }
 }
 
+enum class PaymentMethod(val wireValue: String, val label: String, val shortLabel: String) {
+    UPI("UPI", "UPI ID", "UPI"),
+    CASH("CASH", "Cash on Delivery", "Cash"),
+    DEBIT_CARD("DEBIT_CARD", "Debit Card", "Debit Card"),
+    CREDIT_CARD("CREDIT_CARD", "Credit Card", "Credit Card");
+
+    companion object {
+        fun fromWire(value: String?): PaymentMethod =
+            entries.firstOrNull { it.wireValue.equals(value?.trim(), ignoreCase = true) } ?: CASH
+    }
+}
+
+object PaymentValidator {
+    private val UPI_REGEX = Regex("^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z]{2,32}$")
+    private val EXPIRY_REGEX = Regex("^(0[1-9]|1[0-2])/(\\d{2})$")
+
+    fun isValidUpiId(raw: String): Boolean = UPI_REGEX.matches(raw.trim())
+
+    fun digitsOnly(raw: String): String = raw.filter { it.isDigit() }
+
+    fun detectCardBrand(rawNumber: String): String {
+        val d = digitsOnly(rawNumber)
+        return when {
+            d.startsWith("4") -> "Visa"
+            d.startsWith("34") || d.startsWith("37") -> "Amex"
+            d.startsWith("60") || d.startsWith("65") || d.startsWith("81") || d.startsWith("82") || d.startsWith("508") -> "RuPay"
+            d.length >= 2 && d.substring(0, 2).toIntOrNull() in 51..55 -> "Mastercard"
+            d.length >= 4 && d.substring(0, 4).toIntOrNull() in 2221..2720 -> "Mastercard"
+            else -> "Card"
+        }
+    }
+
+    fun isValidCardNumber(rawNumber: String): Boolean {
+        val d = digitsOnly(rawNumber)
+        if (d.length !in 13..19) return false
+        var sum = 0
+        var doubleDigit = false
+        for (i in d.length - 1 downTo 0) {
+            var n = d[i] - '0'
+            if (doubleDigit) {
+                n *= 2
+                if (n > 9) n -= 9
+            }
+            sum += n
+            doubleDigit = !doubleDigit
+        }
+        return sum % 10 == 0
+    }
+
+    fun isValidExpiry(rawExpiry: String, nowYearTwoDigits: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) % 100, nowMonth: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1): Boolean {
+        val match = EXPIRY_REGEX.matchEntire(rawExpiry.trim()) ?: return false
+        val month = match.groupValues[1].toInt()
+        val year = match.groupValues[2].toInt()
+        return year > nowYearTwoDigits || (year == nowYearTwoDigits && month >= nowMonth)
+    }
+
+    fun isValidCvv(rawCvv: String, rawCardNumber: String): Boolean {
+        val d = digitsOnly(rawCvv)
+        val isAmex = detectCardBrand(rawCardNumber) == "Amex"
+        return if (isAmex) d.length == 4 else d.length == 3
+    }
+
+    fun buildSafeSummary(
+        method: PaymentMethod,
+        upiId: String = "",
+        cardNumber: String = "",
+    ): String = when (method) {
+        PaymentMethod.CASH -> "Cash on Delivery"
+        PaymentMethod.UPI -> {
+            val clean = upiId.trim().take(60)
+            if (clean.isNotBlank()) "UPI · $clean" else "UPI"
+        }
+        PaymentMethod.DEBIT_CARD, PaymentMethod.CREDIT_CARD -> {
+            val digits = digitsOnly(cardNumber)
+            val brand = detectCardBrand(digits)
+            val last4 = if (digits.length >= 4) digits.takeLast(4) else "••••"
+            "${method.label} · $brand •••• $last4"
+        }
+    }.take(80)
+}
+
 enum class McpErrorCode {
     UNAUTHORIZED,
     VALIDATION_ERROR,
@@ -350,10 +431,13 @@ data class OrderDoc(
     val placedAtMs: Long = 0L,
     val statusUpdatedAtMs: Long = 0L,
     val cancelReason: String? = null,
+    val paymentMethod: String = PaymentMethod.CASH.wireValue,
+    val paymentSummary: String = "Cash on Delivery",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val orderStatus: OrderStatus get() = OrderStatus.fromWire(status)
+    val resolvedPaymentMethod: PaymentMethod get() = PaymentMethod.fromWire(paymentMethod)
 }
 
 @Keep

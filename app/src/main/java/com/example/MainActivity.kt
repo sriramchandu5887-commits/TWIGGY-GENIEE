@@ -5,8 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -140,7 +144,8 @@ private fun AuthenticatedShell(uid: String) {
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val restaurants by viewModel.restaurants.collectAsStateWithLifecycle()
-    val allDishes by viewModel.allDishes.collectAsStateWithLifecycle()
+    val totalDishes by viewModel.totalDishCount.collectAsStateWithLifecycle()
+    val filteredRestaurants by viewModel.filteredRestaurants.collectAsStateWithLifecycle()
     val selectedRest by viewModel.selectedRestaurant.collectAsStateWithLifecycle()
     val selectedDishes by viewModel.selectedRestaurantDishes.collectAsStateWithLifecycle()
     val filters by viewModel.exploreFilters.collectAsStateWithLifecycle()
@@ -152,14 +157,11 @@ private fun AuthenticatedShell(uid: String) {
     val evalIntents by viewModel.evalIntents.collectAsStateWithLifecycle()
     val simSpeed by viewModel.simulationSpeed.collectAsStateWithLifecycle()
     val inFlightDishIds by viewModel.inFlightDishIds.collectAsStateWithLifecycle()
+    val paymentState by viewModel.paymentState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var cartSection by remember { mutableIntStateOf(0) }
     val cartCount = cartItems.sumOf { it.quantity }
-
-    val filteredRestaurants = remember(restaurants, allDishes, filters, profile) {
-        viewModel.filteredRestaurantsWithSafeCounts(restaurants, allDishes, filters, profile)
-    }
 
     LaunchedEffect(banner) {
         if (banner != null) {
@@ -175,22 +177,28 @@ private fun AuthenticatedShell(uid: String) {
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar {
-                        APP_TABS.forEachIndexed { idx, tab ->
-                            NavigationBarItem(
-                                selected = selectedTab == idx,
-                                onClick = { selectedTab = idx },
-                                icon = {
-                                    if (idx == 2 && cartCount > 0) {
-                                        BadgedBox(badge = { Badge { Text("$cartCount") } }) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), thickness = 0.5.dp)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 2.dp,
+                        ) {
+                            APP_TABS.forEachIndexed { idx, tab ->
+                                NavigationBarItem(
+                                    selected = selectedTab == idx,
+                                    onClick = { selectedTab = idx },
+                                    icon = {
+                                        if (idx == 2 && cartCount > 0) {
+                                            BadgedBox(badge = { Badge { Text("$cartCount") } }) {
+                                                Icon(if (selectedTab == idx) tab.activeIcon else tab.inactiveIcon, contentDescription = tab.label)
+                                            }
+                                        } else {
                                             Icon(if (selectedTab == idx) tab.activeIcon else tab.inactiveIcon, contentDescription = tab.label)
                                         }
-                                    } else {
-                                        Icon(if (selectedTab == idx) tab.activeIcon else tab.inactiveIcon, contentDescription = tab.label)
-                                    }
-                                },
-                                label = { Text(tab.label) },
-                            )
+                                    },
+                                    label = { Text(tab.label) },
+                                )
+                            }
                         }
                     }
                 }
@@ -219,30 +227,36 @@ private fun AuthenticatedShell(uid: String) {
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (selectedTab) {
-                        0 -> GenieChatScreen(
-                            profile = profile,
-                            messages = chatMessages,
-                            genieState = genieState,
-                            cartItems = cartItems,
-                            confirmations = confirmations,
-                            orders = orders,
-                            onSend = viewModel::sendChatMessage,
-                            onClearChat = viewModel::clearChat,
-                            onConfirmOrder = { cid -> viewModel.confirmAndPlaceOrder(cid, false) },
-                            onSecondConfirmOrder = { cid -> viewModel.markSecondConfirmed(cid) },
-                            onCancelOrder = viewModel::cancelOrder,
-                            onOpenCartTab = {
-                                cartSection = 0
-                                selectedTab = 2
-                            },
-                        )
-                        1 -> ExploreScreen(
-                            profile = profile,
-                            filters = filters,
-                            filteredRestaurants = filteredRestaurants,
-                            totalRestaurants = restaurants.size,
-                            totalDishes = allDishes.size,
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "tab_crossfade",
+                    ) { tabIndex ->
+                        when (tabIndex) {
+                            0 -> GenieChatScreen(
+                                profile = profile,
+                                messages = chatMessages,
+                                genieState = genieState,
+                                cartItems = cartItems,
+                                confirmations = confirmations,
+                                orders = orders,
+                                onSend = viewModel::sendChatMessage,
+                                onClearChat = viewModel::clearChat,
+                                onConfirmOrder = { cid -> viewModel.confirmAndPlaceOrder(cid, false) },
+                                onSecondConfirmOrder = { cid -> viewModel.markSecondConfirmed(cid) },
+                                onCancelOrder = viewModel::cancelOrder,
+                                onOpenCartTab = {
+                                    cartSection = 0
+                                    selectedTab = 2
+                                },
+                                paymentSummary = paymentState.safeSummary(),
+                            )
+                            1 -> ExploreScreen(
+                                profile = profile,
+                                filters = filters,
+                                filteredRestaurants = filteredRestaurants,
+                                totalRestaurants = restaurants.size,
+                                totalDishes = totalDishes,
                             selectedRestaurant = selectedRest,
                             selectedDishes = selectedDishes,
                             cartItems = cartItems,
@@ -291,10 +305,12 @@ private fun AuthenticatedShell(uid: String) {
                             cartItems = cartItems,
                             confirmations = confirmations,
                             orders = orders,
+                            paymentState = paymentState,
                             simulationSpeed = simSpeed,
                             selectedSection = cartSection,
                             onSelectSection = { cartSection = it },
                             onUpdateQuantity = viewModel::updateCartQuantity,
+                            onUpdatePaymentState = viewModel::updatePaymentState,
                             onClearCart = viewModel::clearCart,
                             onPreviewOrder = { viewModel.previewCurrentOrder(pushToChat = true) },
                             onConfirmOrder = { cid ->
@@ -329,11 +345,12 @@ private fun AuthenticatedShell(uid: String) {
                                 viewModel.orderSimulator.stopAll()
                                 signOutUser(credentialManager, scope)
                             },
-                            totalRestaurants = restaurants.size,
-                            totalDishes = allDishes.size,
-                            totalIntents = evalIntents.size,
-                            onReloadOfficialCatalog = viewModel::reloadOfficialCatalog,
-                        )
+                                totalRestaurants = restaurants.size,
+                                totalDishes = totalDishes,
+                                totalIntents = evalIntents.size,
+                                onReloadOfficialCatalog = viewModel::reloadOfficialCatalog,
+                            )
+                        }
                     }
 
                     // Global guardrail feedback toast/banner
