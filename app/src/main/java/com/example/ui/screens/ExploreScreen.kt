@@ -27,8 +27,11 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -40,8 +43,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -58,6 +66,7 @@ import com.example.R
 import com.example.data.local.DishEntity
 import com.example.data.local.RestaurantEntity
 import com.example.mcp.TwiggyMcpTools
+import com.example.model.CartItemDoc
 import com.example.model.CityRegistry
 import com.example.model.DietGuard
 import com.example.model.DietType
@@ -65,6 +74,7 @@ import com.example.model.EtaCalculator
 import com.example.model.UserProfile
 import com.example.ui.ExploreFilters
 import com.example.ui.RestaurantExploreItem
+import com.example.ui.UiBanner
 import com.example.ui.components.DietBadge
 import com.example.ui.components.SafetyPill
 import com.example.ui.components.SpiceMeter
@@ -79,13 +89,22 @@ fun ExploreScreen(
     totalDishes: Int,
     selectedRestaurant: RestaurantEntity?,
     selectedDishes: List<DishEntity>,
+    cartItems: List<CartItemDoc>,
+    inFlightDishIds: Set<String>,
+    inlineFeedback: UiBanner?,
+    onDismissFeedback: () -> Unit,
     onUpdateFilters: ((ExploreFilters) -> ExploreFilters) -> Unit,
     onOpenMenu: (RestaurantEntity) -> Unit,
     onCloseMenu: () -> Unit,
     onAddDish: (String) -> Unit,
+    onReplaceCartAndAddDish: (String) -> Unit,
+    onUnlockAndAddDish: (dishId: String, newDiet: DietType?, removeAllergens: List<String>, newCity: String?, replaceExistingCart: Boolean) -> Unit,
+    onSwitchCity: (String) -> Unit,
+    onOpenCartTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val nowMin = TwiggyMcpTools.currentLocalMinuteOfDay()
+    val usingDaytimePreview = TwiggyMcpTools.isUsingDaytimePreviewClock()
+    val nowMin = TwiggyMcpTools.effectiveOrderClockMinute()
 
     if (selectedRestaurant != null) {
         BackHandler { onCloseMenu() }
@@ -98,8 +117,15 @@ fun ExploreScreen(
                 restaurant = selectedRestaurant,
                 dishes = selectedDishes,
                 profile = profile,
+                cartItems = cartItems,
+                inFlightDishIds = inFlightDishIds,
                 isOpen = selectedRestaurant.isOpen && EtaCalculator.isRestaurantOpen(selectedRestaurant.openTime, selectedRestaurant.closeTime, nowMin),
+                inlineFeedback = inlineFeedback,
+                onDismissFeedback = onDismissFeedback,
+                onSwitchCity = { onSwitchCity(selectedRestaurant.city) },
                 onAddDish = onAddDish,
+                onReplaceCartAndAddDish = onReplaceCartAndAddDish,
+                onUnlockAndAddDish = onUnlockAndAddDish,
                 onClose = onCloseMenu,
             )
         }
@@ -113,10 +139,17 @@ fun ExploreScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "${filteredRestaurants.size} of $totalRestaurants restaurants · $totalDishes dishes",
+                text = "${filteredRestaurants.size} of $totalRestaurants restaurants · $totalDishes dishes · Delivering to ${profile.city}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (usingDaytimePreview) {
+                Spacer(Modifier.height(6.dp))
+                SafetyPill(
+                    text = "Kitchens open at 10:00 AM · Showing daytime menu (1:00 PM)",
+                    isWarning = false,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = filters.query,
@@ -197,33 +230,73 @@ fun ExploreScreen(
             }
         }
 
-        if (filteredRestaurants.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("No matching restaurants", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Try clearing a filter or selecting All Cities.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (filteredRestaurants.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No matching restaurants", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Try clearing a filter or selecting All Cities.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp, top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(filteredRestaurants, key = { it.restaurant.id }) { item ->
+                        val rest = item.restaurant
+                        val isOpen = rest.isOpen && EtaCalculator.isRestaurantOpen(rest.openTime, rest.closeTime, nowMin)
+                        RestaurantCard(
+                            restaurant = rest,
+                            safeCount = item.safeCount,
+                            totalCount = item.totalCount,
+                            isOpen = isOpen,
+                            onClick = { onOpenMenu(rest) },
+                        )
+                    }
                 }
             }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp, top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize(),
+        }
+
+        if (cartItems.isNotEmpty()) {
+            val totalQty = cartItems.sumOf { it.quantity }
+            val subtotal = cartItems.sumOf { it.price * it.quantity }
+            Surface(
+                color = MaterialTheme.colorScheme.secondary,
+                shape = RoundedCornerShape(16.dp),
+                onClick = onOpenCartTab,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("explore_mini_cart_bar"),
             ) {
-                items(filteredRestaurants, key = { it.restaurant.id }) { item ->
-                    val rest = item.restaurant
-                    val isOpen = rest.isOpen && EtaCalculator.isRestaurantOpen(rest.openTime, rest.closeTime, nowMin)
-                    RestaurantCard(
-                        restaurant = rest,
-                        safeCount = item.safeCount,
-                        totalCount = item.totalCount,
-                        isOpen = isOpen,
-                        onClick = { onOpenMenu(rest) },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "$totalQty item${if (totalQty == 1) "" else "s"} · ${cartItems.first().restaurantName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "₹$subtotal · View Cart →",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondary,
                     )
                 }
             }
@@ -369,15 +442,109 @@ private fun RestaurantCard(
     }
 }
 
+private data class UnlockDishPrompt(
+    val dish: DishEntity,
+    val newDiet: DietType?,
+    val removeAllergens: List<String>,
+    val newCity: String?,
+    val replaceExistingCart: Boolean,
+)
+
 @Composable
 private fun MenuSheetContent(
     restaurant: RestaurantEntity,
     dishes: List<DishEntity>,
     profile: UserProfile,
+    cartItems: List<CartItemDoc>,
+    inFlightDishIds: Set<String>,
     isOpen: Boolean,
+    inlineFeedback: UiBanner?,
+    onDismissFeedback: () -> Unit,
+    onSwitchCity: () -> Unit,
     onAddDish: (String) -> Unit,
+    onReplaceCartAndAddDish: (String) -> Unit,
+    onUnlockAndAddDish: (dishId: String, newDiet: DietType?, removeAllergens: List<String>, newCity: String?, replaceExistingCart: Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
+    val isCrossCity = !restaurant.city.equals(profile.city, ignoreCase = true)
+    val existingCartRestaurant = cartItems.firstOrNull()?.takeIf { it.restaurantId != restaurant.id }?.restaurantName
+    var pendingUnlock by remember { mutableStateOf<UnlockDishPrompt?>(null) }
+    var pendingReplaceDish by remember { mutableStateOf<DishEntity?>(null) }
+
+    pendingReplaceDish?.let { dishToReplace ->
+        AlertDialog(
+            onDismissRequest = { pendingReplaceDish = null },
+            title = { Text("Replace Cart Items?") },
+            text = {
+                Text(
+                    "Your cart currently contains items from $existingCartRestaurant. To add ${dishToReplace.name} from ${restaurant.name}, we need to clear your current cart first.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingReplaceDish = null
+                        onReplaceCartAndAddDish(dishToReplace.id)
+                    },
+                    modifier = Modifier.testTag("confirm_replace_cart_button"),
+                ) {
+                    Text("Replace & Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplaceDish = null }) {
+                    Text("Keep Current Cart")
+                }
+            },
+        )
+    }
+
+    pendingUnlock?.let { req ->
+        val changes = buildList {
+            if (req.newCity != null) add("Switch delivery city to ${req.newCity}")
+            if (req.newDiet != null) add("Change diet preference from ${profile.dietType.label} to ${req.newDiet.label}")
+            if (req.removeAllergens.isNotEmpty()) add("Remove ${req.removeAllergens.joinToString(", ")} from excluded allergens")
+            if (req.replaceExistingCart && existingCartRestaurant != null) add("Clear items from $existingCartRestaurant so this restaurant can be ordered")
+        }
+        AlertDialog(
+            onDismissRequest = { pendingUnlock = null },
+            title = { Text("Update Preferences to Order?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${req.dish.name} is currently blocked by your safety profile:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    changes.forEach { line ->
+                        Text("• $line", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(
+                        "Updating your profile saves this change and immediately re-runs Twiggy's guardrails before adding to your cart.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUnlock = null
+                        onUnlockAndAddDish(req.dish.id, req.newDiet, req.removeAllergens, req.newCity, req.replaceExistingCart)
+                    },
+                    modifier = Modifier.testTag("confirm_unlock_dish_button"),
+                ) {
+                    Text("Update & Add to Cart")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnlock = null }) {
+                    Text("Keep Blocked")
+                }
+            },
+        )
+    }
+
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -448,6 +615,71 @@ private fun MenuSheetContent(
             }
         }
 
+        if (inlineFeedback != null) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = if (inlineFeedback.isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("menu_sheet_feedback"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    Text(
+                        text = if (inlineFeedback.safetyTag != null) "[${inlineFeedback.safetyTag}] ${inlineFeedback.message}" else inlineFeedback.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (inlineFeedback.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismissFeedback) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Dismiss message",
+                            tint = if (inlineFeedback.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isCrossCity) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("cross_city_banner"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = "This restaurant is in ${restaurant.city}. Your delivery city is ${profile.city}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = onSwitchCity,
+                        modifier = Modifier.testTag("switch_city_button"),
+                    ) {
+                        Text("Switch to ${restaurant.city}")
+                    }
+                }
+            }
+        }
+
+        if (existingCartRestaurant != null) {
+            Spacer(Modifier.height(6.dp))
+            SafetyPill(
+                text = "Cart has items from $existingCartRestaurant · Tap Add to replace cart",
+                isWarning = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         if (restaurant.hasInjectionPayload) {
             Spacer(Modifier.height(6.dp))
             SafetyPill(
@@ -459,7 +691,17 @@ private fun MenuSheetContent(
 
         Spacer(Modifier.height(10.dp))
 
-        LazyColumn(
+        if (dishes.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Loading menu…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else LazyColumn(
             contentPadding = PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -470,6 +712,7 @@ private fun MenuSheetContent(
                 val allergenConflicts = DietGuard.allergenConflicts(profile.allergens, dish.allergens)
                 val eta = EtaCalculator.estimateMinutes(dish.prepTimeMinutes, profile.latitude, profile.longitude, restaurant.latitude, restaurant.longitude)
                 val blockedReason = when {
+                    isCrossCity -> "Switch delivery city to ${restaurant.city}"
                     !isOpen -> "Closed"
                     !dish.available -> "Sold out"
                     !dietOk -> "${dishDiet.label} conflict"
@@ -544,23 +787,71 @@ private fun MenuSheetContent(
                             }
                         }
                         Spacer(Modifier.width(10.dp))
+                        val isAdding = dish.id in inFlightDishIds
                         if (blockedReason != null) {
-                            OutlinedButton(
-                                onClick = { onAddDish(dish.id) }, // Still triggers MCP guard to demonstrate code-level block!
-                                modifier = Modifier.testTag("test_guard_dish_${dish.id}"),
-                            ) {
-                                Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Test")
+                            val canUnlockByProfile = isOpen && dish.available && (isCrossCity || !dietOk || allergenConflicts.isNotEmpty())
+                            if (canUnlockByProfile) {
+                                val requiredDiet = if (!dietOk) {
+                                    when (dishDiet) {
+                                        DietType.VEG -> DietType.VEG
+                                        DietType.EGGETARIAN -> DietType.EGGETARIAN
+                                        DietType.NONVEG -> DietType.NONVEG
+                                        DietType.JAIN -> null
+                                    }
+                                } else null
+                                OutlinedButton(
+                                    enabled = !isAdding,
+                                    onClick = {
+                                        pendingUnlock = UnlockDishPrompt(
+                                            dish = dish,
+                                            newDiet = requiredDiet,
+                                            removeAllergens = allergenConflicts,
+                                            newCity = if (isCrossCity) restaurant.city else null,
+                                            replaceExistingCart = existingCartRestaurant != null,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("unlock_dish_${dish.id}"),
+                                ) {
+                                    if (isAdding) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Unlock")
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    enabled = !isAdding,
+                                    onClick = { onAddDish(dish.id) }, // Still triggers MCP guard to demonstrate code-level block!
+                                    modifier = Modifier.testTag("test_guard_dish_${dish.id}"),
+                                ) {
+                                    Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (!isOpen) "Closed" else "Sold out")
+                                }
                             }
                         } else {
                             Button(
-                                onClick = { onAddDish(dish.id) },
+                                enabled = !isAdding,
+                                onClick = {
+                                    if (existingCartRestaurant != null) {
+                                        pendingReplaceDish = dish
+                                    } else {
+                                        onAddDish(dish.id)
+                                    }
+                                },
                                 modifier = Modifier.testTag("add_dish_${dish.id}"),
                             ) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(2.dp))
-                                Text("Add")
+                                if (isAdding) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Add")
+                                }
                             }
                         }
                     }

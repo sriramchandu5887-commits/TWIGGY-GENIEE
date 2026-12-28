@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -27,18 +33,27 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -55,8 +71,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.voice.GenieVoiceAssistant
 import com.example.model.CartItemDoc
 import com.example.model.ChatMessageDoc
 import com.example.model.ConfirmationDoc
@@ -85,10 +103,100 @@ fun GenieChatScreen(
     onOpenCartTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
+    var voiceRepliesEnabled by remember { mutableStateOf(true) }
+    var isListening by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var voiceError by remember { mutableStateOf<String?>(null) }
+    var lastUserPrompt by remember { mutableStateOf<String?>(null) }
+    var lastSpokenMessageId by remember { mutableStateOf<String?>(null) }
+    var historySeeded by remember { mutableStateOf(false) }
+
     val listState = rememberLazyListState()
     val confirmationsById = remember(confirmations) { confirmations.associateBy { it.id } }
     val ordersById = remember(orders) { orders.associateBy { it.id } }
+
+    val sendTracked: (String) -> Unit = { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty() && !genieState.isSending) {
+            lastUserPrompt = trimmed
+            onSend(trimmed)
+        }
+    }
+
+    val voiceAssistant = remember(context) {
+        GenieVoiceAssistant(
+            context = context,
+            onListeningChanged = { active -> isListening = active },
+            onPartialText = { partial -> inputText = partial },
+            onFinalText = { spoken ->
+                voiceError = null
+                inputText = ""
+                sendTracked(spoken)
+            },
+            onVoiceError = { err -> voiceError = err },
+            onSpeakingChanged = { speaking -> isSpeaking = speaking },
+        )
+    }
+
+    DisposableEffect(voiceAssistant) {
+        onDispose { voiceAssistant.release() }
+    }
+
+    val speechIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        isListening = false
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                voiceError = null
+                inputText = ""
+                sendTracked(spoken)
+            }
+        }
+    }
+
+    val startVoiceInput: () -> Unit = {
+        voiceError = null
+        val started = voiceAssistant.startListening()
+        if (!started) {
+            try {
+                speechIntentLauncher.launch(voiceAssistant.buildRecognizerIntent())
+            } catch (_: Exception) {
+                voiceError = "Speech recognition isn't available on this device. You can type your message below."
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startVoiceInput()
+        } else {
+            voiceError = "Microphone permission was denied. Allow mic access in Settings to use Voice Ordering."
+        }
+    }
+
+    // Speak ONLY newly arriving assistant messages after initial history load
+    LaunchedEffect(messages, voiceRepliesEnabled) {
+        if (!historySeeded) {
+            lastSpokenMessageId = messages.lastOrNull { it.role == "assistant" }?.id
+            historySeeded = true
+            return@LaunchedEffect
+        }
+        val latest = messages.lastOrNull { it.role == "assistant" } ?: return@LaunchedEffect
+        if (voiceRepliesEnabled && latest.id.isNotBlank() && latest.id != lastSpokenMessageId && latest.safetyFlag != "AI_ERROR") {
+            lastSpokenMessageId = latest.id
+            voiceAssistant.speak(latest.text)
+        }
+    }
 
     LaunchedEffect(messages.size, genieState.streamingText, genieState.activeTraces.size) {
         val totalItems = messages.size + if (genieState.isSending) 1 else 0
@@ -141,9 +249,25 @@ fun GenieChatScreen(
                         }
                     }
                 }
+                IconButton(
+                    onClick = {
+                        voiceRepliesEnabled = !voiceRepliesEnabled
+                        if (!voiceRepliesEnabled) voiceAssistant.stopSpeaking()
+                    },
+                    modifier = Modifier.testTag("voice_output_toggle_button"),
+                ) {
+                    Icon(
+                        imageVector = if (voiceRepliesEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = if (voiceRepliesEnabled) "Mute voice replies" else "Speak replies aloud",
+                        tint = if (voiceRepliesEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (messages.isNotEmpty()) {
                     IconButton(
-                        onClick = onClearChat,
+                        onClick = {
+                            voiceAssistant.stopSpeaking()
+                            onClearChat()
+                        },
                         modifier = Modifier.testTag("clear_chat_button"),
                     ) {
                         Icon(
@@ -162,7 +286,7 @@ fun GenieChatScreen(
                 GenieEmptyWelcome(
                     profile = profile,
                     onPickPrompt = { prompt ->
-                        onSend(prompt)
+                        sendTracked(prompt)
                     },
                 )
             } else {
@@ -172,10 +296,13 @@ fun GenieChatScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(messages, key = { it.id.ifBlank { "${it.timestampMs}_${it.role}" } }) { msg ->
+                    items(
+                        items = messages,
+                        key = { it.id.ifBlank { "${it.timestampMs}_${it.role}_${it.text.hashCode()}" } },
+                    ) { msg ->
                         when (msg.role) {
                             "user" -> UserBubble(msg.text)
-                            "system_event" -> LiveEventBanner(msg.text, ordersById[msg.orderId], onCancelOrder, onSend)
+                            "system_event" -> LiveEventBanner(msg.text, ordersById[msg.orderId], onCancelOrder, sendTracked)
                             else -> AssistantBubble(
                                 text = msg.text,
                                 traces = msg.parsedToolCalls,
@@ -185,8 +312,11 @@ fun GenieChatScreen(
                                 onConfirmOrder = onConfirmOrder,
                                 onSecondConfirmOrder = onSecondConfirmOrder,
                                 onCancelOrder = onCancelOrder,
+                                onRetry = if (msg.safetyFlag == "AI_ERROR" && lastUserPrompt != null) {
+                                    { sendTracked(lastUserPrompt!!) }
+                                } else null,
                                 onAskHelp = { ord ->
-                                    onSend("Help me with order ${ord.id} from ${ord.restaurantName} (status: ${ord.orderStatus.label})")
+                                    sendTracked("Help me with order ${ord.id} from ${ord.restaurantName} (status: ${ord.orderStatus.label})")
                                 },
                             )
                         }
@@ -269,14 +399,95 @@ fun GenieChatScreen(
             ) {
                 followUps.forEach { suggestion ->
                     AssistChip(
-                        onClick = { if (!genieState.isSending) onSend(suggestion) },
+                        onClick = { if (!genieState.isSending) sendTracked(suggestion) },
                         label = { Text(suggestion, style = MaterialTheme.typography.labelMedium) },
                     )
                 }
             }
         }
 
-        // Rounded Pill Chat Composer
+        // Voice status & graceful error banners
+        if (isSpeaking) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                onClick = { voiceAssistant.stopSpeaking() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("stop_speaking_button"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Genie is speaking… Tap to stop",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Filled.Stop, contentDescription = "Stop speaking", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+        }
+
+        if (isListening) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                onClick = { voiceAssistant.stopListening() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("listening_indicator_banner"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Listening… Speak in English or Hinglish (tap to stop)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        if (voiceError != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("voice_error_banner"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                ) {
+                    Text(
+                        text = voiceError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { voiceError = null }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss voice notice", tint = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            }
+        }
+
+        // Rounded Pill Chat Composer + AI Voice Mic Button
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -286,7 +497,7 @@ fun GenieChatScreen(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("Ask Genie for spicy veg under ₹300…") },
+                placeholder = { Text("Ask or speak: spicy veg under ₹300…") },
                 singleLine = false,
                 maxLines = 3,
                 shape = RoundedCornerShape(24.dp),
@@ -298,7 +509,7 @@ fun GenieChatScreen(
                 keyboardActions = KeyboardActions(
                     onSend = {
                         if (inputText.isNotBlank() && !genieState.isSending) {
-                            onSend(inputText)
+                            sendTracked(inputText)
                             inputText = ""
                         }
                     },
@@ -309,11 +520,44 @@ fun GenieChatScreen(
             )
             Spacer(Modifier.width(8.dp))
             Surface(
+                color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer,
+                shape = CircleShape,
+                onClick = {
+                    if (genieState.isSending) return@Surface
+                    if (isListening) {
+                        voiceAssistant.stopListening()
+                    } else {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            startVoiceInput()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("voice_mic_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isListening) Icons.Filled.MicOff else Icons.Filled.Mic,
+                        contentDescription = if (isListening) "Stop listening" else "Voice assistant microphone",
+                        tint = if (isListening) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
                 color = if (inputText.isNotBlank() && !genieState.isSending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = CircleShape,
                 onClick = {
                     if (inputText.isNotBlank() && !genieState.isSending) {
-                        onSend(inputText)
+                        sendTracked(inputText)
                         inputText = ""
                     }
                 },
@@ -439,6 +683,7 @@ private fun AssistantBubble(
     onConfirmOrder: (String) -> Unit,
     onSecondConfirmOrder: (String) -> Unit,
     onCancelOrder: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     onAskHelp: (OrderDoc) -> Unit = {},
 ) {
     Column(
@@ -455,7 +700,7 @@ private fun AssistantBubble(
                 if (safetyFlag != null) {
                     SafetyPill(
                         text = safetyFlag,
-                        isWarning = safetyFlag.contains("blocked", true) || safetyFlag.contains("injection", true),
+                        isWarning = safetyFlag.contains("blocked", true) || safetyFlag.contains("injection", true) || safetyFlag.contains("ERROR", true),
                         isSuccess = !safetyFlag.contains("blocked", true) && !safetyFlag.contains("ERROR", true),
                     )
                 }
@@ -469,6 +714,16 @@ private fun AssistantBubble(
                     if (isStreaming) {
                         Spacer(Modifier.width(8.dp))
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    }
+                }
+                if (onRetry != null) {
+                    OutlinedButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("retry_chat_button"),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Retry")
                     }
                 }
             }
@@ -515,7 +770,7 @@ private fun LiveEventBanner(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             )
         }
-        if (order != null && order.orderStatus.isCancellable) {
+        if (order != null) {
             OrderTimelineCard(
                 order = order,
                 onCancel = { onCancelOrder(order.id) },

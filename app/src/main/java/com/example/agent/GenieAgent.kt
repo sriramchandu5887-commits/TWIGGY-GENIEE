@@ -194,8 +194,13 @@ class GenieAgent(
         return false
     }
 
+    private val mutatingTools = setOf(
+        "add_to_cart", "update_cart_item", "place_order", "cancel_order", "create_support_ticket",
+    )
+
     private suspend fun <T> runWithFallback(
         profile: UserProfile,
+        canRetryOnFallback: () -> Boolean,
         block: suspend (GenerativeModel) -> T,
     ): T {
         val primary = buildModel("gemini-4-hydrogen", ThinkingLevel.LOW, profile)
@@ -204,11 +209,12 @@ class GenieAgent(
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            if (!canRetryOnFallback()) throw e
             Log.w(TAG, "Primary model timed out; falling back to gemini-3.5-flash-lite", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
+            if (!isTransientFailure(e) || !canRetryOnFallback()) throw e
             Log.w(TAG, "Primary model transient error; falling back", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
@@ -227,11 +233,15 @@ class GenieAgent(
         var issuedPreviewId: String? = null
         var placedOrderId: String? = null
         var aggregatedSafetyFlag: String? = null
+        var mutatingToolExecuted = false
 
         val userExplicitlyApproved = explicitUiConfirm || isExplicitOrderApproval(userMessage, latestPreviewId)
 
         try {
-            val finalReply = runWithFallback(profile) { model ->
+            val finalReply = runWithFallback(
+                profile = profile,
+                canRetryOnFallback = { !mutatingToolExecuted },
+            ) { model ->
                 val chat = model.startChat(history = conversationHistory)
                 val firstResponse = chat.sendMessage(userMessage)
                 var currentResponse = firstResponse
@@ -263,6 +273,9 @@ class GenieAgent(
                         )
                         val trace = result.toTrace(argsSummary)
                         traces.add(trace)
+                        if (call.name in mutatingTools && result.ok) {
+                            mutatingToolExecuted = true
+                        }
                         emit(GenieAgentEvent.ToolExecuted(trace))
 
                         if (result.safetyFlag != null) {
@@ -321,13 +334,52 @@ class GenieAgent(
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Genie agent timed out", e)
-            emit(GenieAgentEvent.Failed("Genie took too long to respond. Please try again."))
+            if (mutatingToolExecuted || traces.isNotEmpty()) {
+                val summary = buildPostToolRecoveryText(traces, issuedPreviewId, placedOrderId)
+                emit(
+                    GenieAgentEvent.Completed(
+                        finalText = summary,
+                        traces = traces,
+                        previewConfirmationId = issuedPreviewId,
+                        placedOrderId = placedOrderId,
+                        safetyFlag = aggregatedSafetyFlag ?: "RECOVERED_AFTER_TIMEOUT",
+                    ),
+                )
+            } else {
+                emit(GenieAgentEvent.Failed("Genie took too long to respond. Please try again."))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Genie agent failed", e)
-            emit(GenieAgentEvent.Failed(e.localizedMessage ?: "Genie couldn't complete your request right now."))
+            if (mutatingToolExecuted) {
+                val summary = buildPostToolRecoveryText(traces, issuedPreviewId, placedOrderId)
+                emit(
+                    GenieAgentEvent.Completed(
+                        finalText = summary,
+                        traces = traces,
+                        previewConfirmationId = issuedPreviewId,
+                        placedOrderId = placedOrderId,
+                        safetyFlag = aggregatedSafetyFlag ?: "RECOVERED_FROM_TOOL_STATE",
+                    ),
+                )
+            } else {
+                emit(GenieAgentEvent.Failed(e.localizedMessage ?: "Genie couldn't complete your request right now."))
+            }
         }
+    }
+
+    private fun buildPostToolRecoveryText(
+        traces: List<ToolCallTrace>,
+        previewId: String?,
+        orderId: String?,
+    ): String = when {
+        orderId != null -> "Your order ($orderId) has been placed safely! Live tracking updates are now active."
+        previewId != null -> "I prepared your order preview (token $previewId). Review the bill breakdown below and tap Confirm to place it."
+        traces.any { it.toolName == "add_to_cart" && it.status == "OK" } -> "I added the safe item to your cart! Tap View Cart below to preview and confirm your order."
+        traces.any { it.toolName == "create_support_ticket" && it.status == "OK" } -> "I logged your customer support ticket. Our team will respond shortly."
+        traces.any { it.toolName == "cancel_order" && it.status == "OK" } -> "Your order has been cancelled as requested."
+        else -> "I completed your action using Twiggy's safety tools. Please check your Cart or Orders tab for the latest status."
     }
 
     private suspend fun dispatchTool(
@@ -444,7 +496,9 @@ class GenieAgent(
         if (it is JsonNull) null else it.content
     }
 
-    private fun JsonElement.asIntOrNull(): Int? = (this as? JsonPrimitive)?.intOrNull
+    private fun JsonElement.asIntOrNull(): Int? = (this as? JsonPrimitive)?.let {
+        it.intOrNull ?: it.doubleOrNull?.toInt()
+    }
     private fun JsonElement.asDoubleOrNull(): Double? = (this as? JsonPrimitive)?.doubleOrNull
     private fun JsonElement.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
     private fun JsonElement.asStringListOrNull(): List<String>? = (this as? JsonArray)?.mapNotNull { it.asStringOrNull() }

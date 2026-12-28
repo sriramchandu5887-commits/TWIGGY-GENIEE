@@ -36,17 +36,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.CartHasher
 import com.example.model.CartItemDoc
+import com.example.model.CartLineSnapshot
 import com.example.model.ConfirmationDoc
 import com.example.model.ConfirmationStatus
 import com.example.model.DietType
@@ -57,10 +56,13 @@ import com.example.ui.components.OrderTimelineCard
 
 @Composable
 fun CartOrdersScreen(
+    uid: String,
     cartItems: List<CartItemDoc>,
     confirmations: List<ConfirmationDoc>,
     orders: List<OrderDoc>,
     simulationSpeed: Int,
+    selectedSection: Int,
+    onSelectSection: (Int) -> Unit,
     onUpdateQuantity: (String, Int) -> Unit,
     onClearCart: () -> Unit,
     onPreviewOrder: () -> Unit,
@@ -69,12 +71,24 @@ fun CartOrdersScreen(
     onCancelOrder: (String) -> Unit,
     onChangeSimSpeed: (Int) -> Unit,
     onAskHelp: (String) -> Unit,
+    onExplore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Cart, 1 = Orders
-    val activeConfirmation = confirmations.firstOrNull {
+    val currentCartHash = remember(uid, cartItems) {
+        if (cartItems.isEmpty()) null
+        else {
+            val restId = cartItems.first().restaurantId
+            val snapshots = cartItems.map { CartLineSnapshot(it.dishId, it.dishName, it.quantity, it.price) }
+            CartHasher.hash(uid, restId, snapshots)
+        }
+    }
+    val latestPendingConfirmation = confirmations.firstOrNull {
         it.confirmationStatus == ConfirmationStatus.PENDING && !it.isExpired()
     }
+    val activeConfirmation = latestPendingConfirmation?.takeIf {
+        currentCartHash != null && it.cartHash == currentCartHash
+    }
+    val hasStalePreview = latestPendingConfirmation != null && currentCartHash != null && activeConfirmation == null
 
     Column(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -83,14 +97,14 @@ fun CartOrdersScreen(
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = selectedSection == 0,
-                    onClick = { selectedSection = 0 },
+                    onClick = { onSelectSection(0) },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                 ) {
                     Text("Cart (${cartItems.sumOf { it.quantity }})")
                 }
                 SegmentedButton(
                     selected = selectedSection == 1,
-                    onClick = { selectedSection = 1 },
+                    onClick = { onSelectSection(1) },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                 ) {
                     Text("Orders (${orders.size})")
@@ -101,15 +115,21 @@ fun CartOrdersScreen(
         if (selectedSection == 0) {
             if (cartItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.ShoppingBag, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
-                        Spacer(Modifier.height(8.dp))
                         Text("Your cart is empty", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Ask Genie or browse Explore to add safe dishes.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = onExplore,
+                            modifier = Modifier.testTag("empty_cart_explore_button"),
+                        ) {
+                            Text("Browse Restaurants")
+                        }
                     }
                 }
             } else {
@@ -172,6 +192,7 @@ fun CartOrdersScreen(
                                         fontWeight = FontWeight.Bold,
                                     )
                                     IconButton(
+                                        enabled = item.quantity < 25,
                                         onClick = { onUpdateQuantity(item.dishId, item.quantity + 1) },
                                         modifier = Modifier.testTag("qty_plus_${item.dishId}"),
                                     ) {
@@ -179,6 +200,16 @@ fun CartOrdersScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (hasStalePreview) {
+                        item {
+                            Text(
+                                text = "Your cart changed since the last preview. Tap Preview Order below to refresh your total.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
                         }
                     }
 

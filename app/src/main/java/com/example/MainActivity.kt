@@ -151,8 +151,10 @@ private fun AuthenticatedShell(uid: String) {
     val evalTokenPreview by viewModel.evalTokenPreview.collectAsStateWithLifecycle()
     val evalIntents by viewModel.evalIntents.collectAsStateWithLifecycle()
     val simSpeed by viewModel.simulationSpeed.collectAsStateWithLifecycle()
+    val inFlightDishIds by viewModel.inFlightDishIds.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var cartSection by remember { mutableIntStateOf(0) }
     val cartCount = cartItems.sumOf { it.quantity }
 
     val filteredRestaurants = remember(restaurants, allDishes, filters, profile) {
@@ -228,9 +230,12 @@ private fun AuthenticatedShell(uid: String) {
                             onSend = viewModel::sendChatMessage,
                             onClearChat = viewModel::clearChat,
                             onConfirmOrder = { cid -> viewModel.confirmAndPlaceOrder(cid, false) },
-                            onSecondConfirmOrder = viewModel::markSecondConfirmed,
+                            onSecondConfirmOrder = { cid -> viewModel.markSecondConfirmed(cid) },
                             onCancelOrder = viewModel::cancelOrder,
-                            onOpenCartTab = { selectedTab = 2 },
+                            onOpenCartTab = {
+                                cartSection = 0
+                                selectedTab = 2
+                            },
                         )
                         1 -> ExploreScreen(
                             profile = profile,
@@ -240,27 +245,75 @@ private fun AuthenticatedShell(uid: String) {
                             totalDishes = allDishes.size,
                             selectedRestaurant = selectedRest,
                             selectedDishes = selectedDishes,
+                            cartItems = cartItems,
+                            inFlightDishIds = inFlightDishIds,
+                            inlineFeedback = banner,
+                            onDismissFeedback = viewModel::dismissBanner,
                             onUpdateFilters = viewModel::updateFilters,
                             onOpenMenu = viewModel::openRestaurantMenu,
                             onCloseMenu = viewModel::closeRestaurantMenu,
-                            onAddDish = { dishId -> viewModel.addDishToCart(dishId, 1) },
+                            onAddDish = { dishId ->
+                                viewModel.addDishToCart(dishId, 1) {
+                                    viewModel.closeRestaurantMenu()
+                                    cartSection = 0
+                                    selectedTab = 2
+                                }
+                            },
+                            onReplaceCartAndAddDish = { dishId ->
+                                viewModel.replaceCartAndAddDish(dishId, 1) {
+                                    viewModel.closeRestaurantMenu()
+                                    cartSection = 0
+                                    selectedTab = 2
+                                }
+                            },
+                            onUnlockAndAddDish = { dishId, newDiet, removeAllergens, newCity, replaceExistingCart ->
+                                viewModel.updatePreferencesAndAddDish(
+                                    dishId = dishId,
+                                    newDiet = newDiet,
+                                    removeAllergens = removeAllergens,
+                                    newCity = newCity,
+                                    replaceExistingCart = replaceExistingCart,
+                                ) {
+                                    viewModel.closeRestaurantMenu()
+                                    cartSection = 0
+                                    selectedTab = 2
+                                }
+                            },
+                            onSwitchCity = viewModel::switchDeliveryCity,
+                            onOpenCartTab = {
+                                viewModel.closeRestaurantMenu()
+                                cartSection = 0
+                                selectedTab = 2
+                            },
                         )
                         2 -> CartOrdersScreen(
+                            uid = uid,
                             cartItems = cartItems,
                             confirmations = confirmations,
                             orders = orders,
                             simulationSpeed = simSpeed,
+                            selectedSection = cartSection,
+                            onSelectSection = { cartSection = it },
                             onUpdateQuantity = viewModel::updateCartQuantity,
                             onClearCart = viewModel::clearCart,
                             onPreviewOrder = { viewModel.previewCurrentOrder(pushToChat = true) },
-                            onConfirmOrder = { cid -> viewModel.confirmAndPlaceOrder(cid, false) },
-                            onSecondConfirmOrder = viewModel::markSecondConfirmed,
+                            onConfirmOrder = { cid ->
+                                viewModel.confirmAndPlaceOrder(cid, false) {
+                                    cartSection = 1
+                                }
+                            },
+                            onSecondConfirmOrder = { cid ->
+                                viewModel.markSecondConfirmed(cid) {
+                                    cartSection = 1
+                                }
+                            },
                             onCancelOrder = viewModel::cancelOrder,
                             onChangeSimSpeed = viewModel::setSimulationSpeed,
                             onAskHelp = { prompt ->
                                 selectedTab = 0
                                 viewModel.sendChatMessage(prompt)
                             },
+                            onExplore = { selectedTab = 1 },
                         )
                         3 -> ProfileEvalsScreen(
                             profile = profile,

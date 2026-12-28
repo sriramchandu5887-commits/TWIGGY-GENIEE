@@ -162,14 +162,14 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
     ): Result<Unit> {
         val path = "users/$uid"
         return try {
-            require(displayName.trim().length in 1..80) { "Display name must be 1–80 characters." }
-            require(address.trim().length in 2..240) { "Address must be 2–240 characters." }
-            require(defaultBudget in 50..50000) { "Budget must be between ₹50 and ₹50,000." }
             val coords = CityRegistry.defaultFor(city)
+            val cleanName = displayName.trim().ifBlank { "Twiggy Diner" }.take(80)
+            val cleanAddress = address.trim().let { if (it.length < 2) coords.area else it }.take(240)
+            require(defaultBudget in 50..50000) { "Budget must be between ₹50 and ₹50,000." }
             val updates = mapOf(
-                "displayName" to displayName.trim(),
+                "displayName" to cleanName,
                 "city" to coords.city,
-                "address" to address.trim(),
+                "address" to cleanAddress,
                 "latitude" to coords.lat,
                 "longitude" to coords.lng,
                 "diet" to diet.wireValue,
@@ -177,6 +177,10 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
                 "defaultBudget" to defaultBudget,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
+            val existingSnap = userDoc(uid).get().await()
+            if (!existingSnap.exists()) {
+                ensureDefaultProfile(uid).getOrThrow()
+            }
             userDoc(uid).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -241,53 +245,92 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    suspend fun getCartOnce(uid: String): List<CartItemDoc> {
+    suspend fun getCartResult(uid: String): Result<List<CartItemDoc>> {
         val path = "users/$uid/cartItems"
         return try {
-            cartCol(uid).get().await()
+            val items = cartCol(uid).get().await()
                 .toObjects(CartItemDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(items)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, path)
-            emptyList()
+            Result.failure(e)
         }
     }
 
-    suspend fun upsertCartItem(uid: String, item: CartItemDoc): Result<Unit> {
-        val docRef = cartCol(uid).document(item.dishId)
+    suspend fun getCartOnce(uid: String): List<CartItemDoc> =
+        getCartResult(uid).getOrDefault(emptyList())
+
+    suspend fun upsertCartItem(
+        uid: String,
+        item: CartItemDoc,
+        incrementQuantity: Int? = null,
+    ): Result<Int> {
+        val cleanDishId = item.dishId.trim()
+        val cleanRestaurantId = item.restaurantId.trim()
+        if (cleanDishId.isBlank() || cleanRestaurantId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Dish ID and restaurant ID are required."))
+        }
+        val docRef = cartCol(uid).document(cleanDishId)
+        val cleanAllergens = item.allergens
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(20)
+        val cleanNotes = item.notes?.trim()?.takeIf { it.isNotBlank() }?.take(200)
+        val cleanEta = item.etaMinutes.coerceIn(1, 240)
+        val cleanPrep = item.prepTimeMinutes.coerceIn(1, 180)
+        val cleanPrice = item.price.coerceIn(1, 50000)
+        val cleanSpice = item.spiceLevel.coerceIn(0, 4)
+        val cleanDiet = DietType.fromWire(item.diet).wireValue
+        val cleanRestaurantName = item.restaurantName.trim().ifBlank { "Restaurant" }.take(100)
+        val cleanRestaurantCity = item.restaurantCity.trim().let { if (it.length < 2) "Bengaluru" else it }.take(60)
+        val cleanDishName = item.dishName.trim().ifBlank { "Dish" }.take(120)
+
         return try {
-            val snap = docRef.get().await()
-            if (snap.exists()) {
-                val updates = mutableMapOf<String, Any>(
-                    "quantity" to item.quantity.coerceIn(1, 25),
-                    "etaMinutes" to item.etaMinutes.coerceIn(1, 240),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-                if (!item.notes.isNullOrBlank()) updates["notes"] = item.notes.take(200)
-                docRef.update(updates).await()
-            } else {
-                val payload = mapOf(
-                    "userId" to uid,
-                    "restaurantId" to item.restaurantId,
-                    "restaurantName" to item.restaurantName.take(100),
-                    "restaurantCity" to item.restaurantCity.take(60),
-                    "dishId" to item.dishId,
-                    "dishName" to item.dishName.take(120),
-                    "diet" to item.diet,
-                    "spiceLevel" to item.spiceLevel.coerceIn(0, 4),
-                    "allergens" to item.allergens.take(20),
-                    "price" to item.price.coerceIn(1, 50000),
-                    "quantity" to item.quantity.coerceIn(1, 25),
-                    "prepTimeMinutes" to item.prepTimeMinutes.coerceIn(1, 180),
-                    "etaMinutes" to item.etaMinutes.coerceIn(1, 240),
-                    "notes" to item.notes?.take(200),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ).filterValues { it != null }
-                docRef.set(payload).await()
-            }
-            Result.success(Unit)
+            val savedQty = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (snap.exists()) {
+                    val existingQty = (snap.get("quantity") as? Number)?.toInt() ?: 0
+                    val nextQty = if (incrementQuantity != null) {
+                        (existingQty + incrementQuantity.coerceAtLeast(1)).coerceIn(1, 25)
+                    } else {
+                        item.quantity.coerceIn(1, 25)
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "quantity" to nextQty,
+                        "etaMinutes" to cleanEta,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (cleanNotes != null) updates["notes"] = cleanNotes
+                    tx.update(docRef, updates)
+                    nextQty
+                } else {
+                    val initialQty = (incrementQuantity ?: item.quantity).coerceIn(1, 25)
+                    val payload = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "restaurantId" to cleanRestaurantId,
+                        "restaurantName" to cleanRestaurantName,
+                        "restaurantCity" to cleanRestaurantCity,
+                        "dishId" to cleanDishId,
+                        "dishName" to cleanDishName,
+                        "diet" to cleanDiet,
+                        "spiceLevel" to cleanSpice,
+                        "allergens" to cleanAllergens,
+                        "price" to cleanPrice,
+                        "quantity" to initialQty,
+                        "prepTimeMinutes" to cleanPrep,
+                        "etaMinutes" to cleanEta,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (cleanNotes != null) payload["notes"] = cleanNotes
+                    tx.set(docRef, payload)
+                    initialQty
+                }
+            }.await()
+            Result.success(savedQty)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -297,7 +340,11 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun updateCartQuantity(uid: String, dishId: String, newQty: Int): Result<Unit> {
-        val docRef = cartCol(uid).document(dishId)
+        val cleanDishId = dishId.trim()
+        if (cleanDishId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Dish ID cannot be blank."))
+        }
+        val docRef = cartCol(uid).document(cleanDishId)
         return try {
             if (newQty <= 0) {
                 docRef.delete().await()
@@ -322,9 +369,9 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
         val path = "users/$uid/cartItems"
         return try {
             val docs = cartCol(uid).get().await().documents
-            if (docs.isNotEmpty()) {
+            docs.chunked(400).forEach { chunk ->
                 val batch = db.batch()
-                docs.forEach { batch.delete(it.reference) }
+                chunk.forEach { batch.delete(it.reference) }
                 batch.commit().await()
             }
             Result.success(Unit)
@@ -457,7 +504,6 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
                 }
                 val expiresAtMs = confSnap.getLong("expiresAtMs") ?: 0L
                 if (nowMs > expiresAtMs || status == ConfirmationStatus.EXPIRED.wireValue) {
-                    tx.update(confRef, mapOf("status" to ConfirmationStatus.EXPIRED.wireValue, "updatedAt" to FieldValue.serverTimestamp()))
                     throw McpGuardException("CONFIRMATION_EXPIRED", "Order preview expired (5-min limit). Please preview your order again.")
                 }
                 val storedHash = confSnap.getString("cartHash") ?: ""
@@ -709,9 +755,9 @@ class UserCommerceRepository(private val db: FirebaseFirestore) {
         val path = "users/$uid/chatMessages"
         return try {
             val docs = messagesCol(uid).get().await().documents
-            if (docs.isNotEmpty()) {
+            docs.chunked(400).forEach { chunk ->
                 val batch = db.batch()
-                docs.forEach { batch.delete(it.reference) }
+                chunk.forEach { batch.delete(it.reference) }
                 batch.commit().await()
             }
             Result.success(Unit)

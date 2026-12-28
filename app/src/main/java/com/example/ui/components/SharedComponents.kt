@@ -70,6 +70,9 @@ import com.example.ui.theme.NonVegRed
 import com.example.ui.theme.SpiceHot
 import com.example.ui.theme.VegGreen
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DietBadge(diet: DietType, showLabel: Boolean = true, modifier: Modifier = Modifier) {
@@ -447,6 +450,7 @@ fun OrderTimelineCard(
     onAskHelp: (() -> Unit)? = null,
 ) {
     val status = order.orderStatus
+    var showDetails by remember { mutableStateOf(false) }
     val stages = listOf(
         OrderStatus.PLACED to "Placed",
         OrderStatus.ACCEPTED to "Accepted",
@@ -454,13 +458,14 @@ fun OrderTimelineCard(
         OrderStatus.OUT_FOR_DELIVERY to "On the way",
         OrderStatus.DELIVERED to "Delivered",
     )
+    val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 1.dp,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag("order_card_${order.id}"),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -484,7 +489,7 @@ fun OrderTimelineCard(
                 text = order.itemsSummary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = if (showDetails) 6 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
@@ -525,39 +530,98 @@ fun OrderTimelineCard(
                 )
             }
 
-            if (status.isCancellable || onAskHelp != null) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (status.isCancellable) {
-                        OutlinedButton(
-                            onClick = onCancel,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("cancel_order_button"),
-                        ) {
-                            Text("Cancel Order")
-                        }
-                    }
-                    if (onAskHelp != null) {
-                        OutlinedButton(
-                            onClick = onAskHelp,
-                            modifier = Modifier.testTag("ask_help_order_${order.id}"),
-                        ) {
-                            Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("AI Support")
-                        }
-                    }
-                }
-            } else if (!status.isTerminal) {
+            if (!status.isCancellable && !status.isTerminal) {
                 Text(
                     text = "Kitchen is already working on this order — cancellation is locked.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            AnimatedVisibility(visible = showDetails) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("order_details_${order.id}"),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp),
+                    ) {
+                        Text(
+                            text = "Order Details",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        order.items.forEach { item ->
+                            val dishName = item["dishName"] as? String ?: "Dish"
+                            val qty = (item["quantity"] as? Number)?.toInt() ?: 1
+                            val price = (item["price"] as? Number)?.toInt() ?: 0
+                            PriceLine("$qty × $dishName", "₹${qty * price}")
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        PriceLine("Subtotal (${order.itemCount} item${if (order.itemCount == 1) "" else "s"})", "₹${order.subtotal}")
+                        PriceLine("GST (5%)", "₹${order.tax}")
+                        PriceLine("Delivery Fee", if (order.deliveryFee == 0) "FREE" else "₹${order.deliveryFee}")
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Total Paid", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("₹${order.total}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "Token: ${order.confirmationId.ifBlank { "Verified" }}",
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (order.placedAtMs > 0L) {
+                            Text(
+                                text = "Placed: ${timeFormatter.format(Date(order.placedAtMs))} · Updated: ${timeFormatter.format(Date(if (order.statusUpdatedAtMs > 0L) order.statusUpdatedAtMs else order.placedAtMs))}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(
+                    onClick = { showDetails = !showDetails },
+                    modifier = Modifier.testTag("toggle_order_details_${order.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (showDetails) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (showDetails) "Hide Details" else "Order Details")
+                }
+                if (status.isCancellable) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        modifier = Modifier.testTag("cancel_order_button"),
+                    ) {
+                        Text("Cancel Order")
+                    }
+                }
+                if (onAskHelp != null) {
+                    OutlinedButton(
+                        onClick = onAskHelp,
+                        modifier = Modifier.testTag("ask_help_order_${order.id}"),
+                    ) {
+                        Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("AI Support")
+                    }
+                }
             }
         }
     }

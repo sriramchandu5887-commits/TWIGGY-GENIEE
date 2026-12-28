@@ -1,5 +1,6 @@
 package com.example.commerce
 
+import android.util.Log
 import com.example.data.remote.UserCommerceRepository
 import com.example.model.OrderStatus
 import kotlinx.coroutines.CancellationException
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Simulates real-time order lifecycle transitions:
@@ -20,7 +22,7 @@ class OrderSimulator(
     private val commerceRepo: UserCommerceRepository,
     private val scope: CoroutineScope,
 ) {
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _speedMultiplier = MutableStateFlow(5) // Default 5x (~6s per stage for smooth demos)
     val speedMultiplier: StateFlow<Int> = _speedMultiplier.asStateFlow()
@@ -32,6 +34,7 @@ class OrderSimulator(
     fun startSimulation(uid: String, orderId: String, restaurantName: String) {
         if (activeJobs[orderId]?.isActive == true) return
         val job = scope.launch {
+            var consecutiveFailures = 0
             try {
                 while (true) {
                     val baseDelayMs = 30_000L
@@ -43,6 +46,7 @@ class OrderSimulator(
                     val next = status.next() ?: break
                     val res = commerceRepo.updateOrderStatus(uid, orderId, next)
                     if (res.isSuccess) {
+                        consecutiveFailures = 0
                         val iconText = when (next) {
                             OrderStatus.ACCEPTED -> "Kitchen confirmed your order at $restaurantName."
                             OrderStatus.PREPARING -> "Chefs at $restaurantName are preparing your food now. Cancellation is now locked."
@@ -56,11 +60,17 @@ class OrderSimulator(
                             text = "LIVE TRACKING · ${next.label.uppercase()} — $iconText",
                             orderId = orderId,
                         )
+                    } else {
+                        consecutiveFailures++
+                        Log.w("OrderSimulator", "Failed updating $orderId to $next (attempt $consecutiveFailures)", res.exceptionOrNull())
+                        if (consecutiveFailures >= 3) break
                     }
                     if (next.isTerminal) break
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                Log.w("OrderSimulator", "Simulation stopped for $orderId", e)
             } finally {
                 activeJobs.remove(orderId)
             }

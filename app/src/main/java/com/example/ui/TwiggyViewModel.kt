@@ -88,7 +88,11 @@ class TwiggyViewModel(
 ) : ViewModel() {
 
     private val catalogDao = db.catalogDao()
-    val mcpTools = TwiggyMcpTools(catalogDao, commerceRepo)
+    val mcpTools = TwiggyMcpTools(
+        catalogDao = catalogDao,
+        commerceRepo = commerceRepo,
+        clockMinuteProvider = { TwiggyMcpTools.effectiveOrderClockMinute() },
+    )
     private val genieAgent = GenieAgent(mcpTools)
     val orderSimulator = OrderSimulator(commerceRepo, viewModelScope)
     private val evalRunner = EvalRunner(catalogDao)
@@ -147,6 +151,9 @@ class TwiggyViewModel(
 
     private val _allDishes = MutableStateFlow<List<DishEntity>>(emptyList())
     val allDishes: StateFlow<List<DishEntity>> = _allDishes.asStateFlow()
+
+    private val _inFlightDishIds = MutableStateFlow<Set<String>>(emptySet())
+    val inFlightDishIds: StateFlow<Set<String>> = _inFlightDishIds.asStateFlow()
 
     val simulationSpeed: StateFlow<Int> = orderSimulator.speedMultiplier
 
@@ -216,34 +223,106 @@ class TwiggyViewModel(
 
     // --- Direct Commerce Actions (ALL go through MCP guardrails!) ---
 
-    fun addDishToCart(dishId: String, quantity: Int = 1) {
+    fun addDishToCart(
+        dishId: String,
+        quantity: Int = 1,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (dishId in _inFlightDishIds.value) return
+        _inFlightDishIds.update { it + dishId }
         viewModelScope.launch {
-            val res = mcpTools.addToCart(uid, _profile.value, dishId, quantity)
-            if (res.ok) {
-                val name = res.payload.optString("dishName")
-                val eta = res.payload.optInt("etaMinutes")
-                setBanner("Added $name · ETA $eta min", safetyTag = "Guardrails Verified")
-            } else {
-                setBanner(
-                    res.payload.optString("message", "Blocked by safety guardrails."),
-                    isError = true,
-                    safetyTag = res.errorCode,
-                )
+            try {
+                val res = mcpTools.addToCart(uid, _profile.value, dishId, quantity)
+                if (res.ok) {
+                    val name = res.payload.optString("dishName")
+                    val eta = res.payload.optInt("etaMinutes")
+                    setBanner("Added $name · ETA $eta min", safetyTag = "Guardrails Verified")
+                    onSuccess()
+                } else {
+                    setBanner(
+                        res.payload.optString("message", "Blocked by safety guardrails."),
+                        isError = true,
+                        safetyTag = res.errorCode,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "addDishToCart failed for $dishId", e)
+                setBanner(e.message ?: "Could not add dish to cart. Please try again.", isError = true)
+            } finally {
+                _inFlightDishIds.update { it - dishId }
+            }
+        }
+    }
+
+    fun replaceCartAndAddDish(
+        dishId: String,
+        quantity: Int = 1,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (dishId in _inFlightDishIds.value) return
+        _inFlightDishIds.update { it + dishId }
+        viewModelScope.launch {
+            try {
+                val clearRes = commerceRepo.clearCart(uid)
+                if (clearRes.isFailure) {
+                    setBanner(
+                        clearRes.exceptionOrNull()?.message ?: "Could not clear previous cart items.",
+                        isError = true,
+                    )
+                    return@launch
+                }
+                val res = mcpTools.addToCart(uid, _profile.value, dishId, quantity)
+                if (res.ok) {
+                    val name = res.payload.optString("dishName")
+                    val eta = res.payload.optInt("etaMinutes")
+                    setBanner("Cart updated · Added $name (ETA $eta min)", safetyTag = "Guardrails Verified")
+                    onSuccess()
+                } else {
+                    setBanner(
+                        res.payload.optString("message", "Blocked by safety guardrails."),
+                        isError = true,
+                        safetyTag = res.errorCode,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "replaceCartAndAddDish failed for $dishId", e)
+                setBanner(e.message ?: "Could not replace cart. Please try again.", isError = true)
+            } finally {
+                _inFlightDishIds.update { it - dishId }
             }
         }
     }
 
     fun updateCartQuantity(dishId: String, newQty: Int) {
         viewModelScope.launch {
-            val r = commerceRepo.updateCartQuantity(uid, dishId, newQty)
-            if (r.isFailure) setBanner(r.exceptionOrNull()?.message ?: "Failed to update cart", isError = true)
+            try {
+                val r = commerceRepo.updateCartQuantity(uid, dishId, newQty)
+                if (r.isFailure) setBanner(r.exceptionOrNull()?.message ?: "Failed to update cart", isError = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "updateCartQuantity failed for $dishId", e)
+                setBanner(e.message ?: "Failed to update cart", isError = true)
+            }
         }
     }
 
     fun clearCart() {
         viewModelScope.launch {
-            commerceRepo.clearCart(uid)
-            setBanner("Cart cleared")
+            try {
+                val r = commerceRepo.clearCart(uid)
+                if (r.isSuccess) setBanner("Cart cleared")
+                else setBanner(r.exceptionOrNull()?.message ?: "Failed to clear cart", isError = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "clearCart failed", e)
+                setBanner(e.message ?: "Failed to clear cart", isError = true)
+            }
         }
     }
 
@@ -279,7 +358,11 @@ class TwiggyViewModel(
         }
     }
 
-    fun confirmAndPlaceOrder(confirmationId: String, secondConfirmed: Boolean = false) {
+    fun confirmAndPlaceOrder(
+        confirmationId: String,
+        secondConfirmed: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
         viewModelScope.launch {
             val res = mcpTools.placeOrder(uid, _profile.value, confirmationId, secondConfirmed)
             if (res.ok) {
@@ -296,16 +379,24 @@ class TwiggyViewModel(
                     safetyFlag = res.safetyFlag,
                 )
                 orderSimulator.startSimulation(uid, oid, rName)
+                onSuccess()
             } else {
                 setBanner(res.payload.optString("message"), isError = true, safetyTag = res.errorCode)
             }
         }
     }
 
-    fun markSecondConfirmed(confirmationId: String) {
+    fun markSecondConfirmed(confirmationId: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
-            commerceRepo.markSecondConfirmed(uid, confirmationId)
-            confirmAndPlaceOrder(confirmationId, secondConfirmed = true)
+            val markRes = commerceRepo.markSecondConfirmed(uid, confirmationId)
+            if (markRes.isFailure) {
+                setBanner(
+                    markRes.exceptionOrNull()?.message ?: "Could not save second confirmation. Please try again.",
+                    isError = true,
+                )
+                return@launch
+            }
+            confirmAndPlaceOrder(confirmationId, secondConfirmed = true, onSuccess = onSuccess)
         }
     }
 
@@ -337,55 +428,77 @@ class TwiggyViewModel(
         _genieState.value = GenieLiveState(isSending = true)
 
         viewModelScope.launch {
-            commerceRepo.saveChatMessage(uid, role = "user", text = trimmed)
-
             val collectedTraces = mutableListOf<ToolCallTrace>()
-            genieAgent.sendTurn(
-                uid = uid,
-                profile = _profile.value,
-                conversationHistory = geminiHistory.toList(),
-                userMessage = trimmed,
-                latestPreviewId = latestPendingPreview,
-            ).collect { event ->
-                when (event) {
-                    is GenieAgentEvent.ToolExecuted -> {
-                        collectedTraces.add(event.trace)
-                        _genieState.update { it.copy(activeTraces = collectedTraces.toList()) }
+            try {
+                val saveUserRes = commerceRepo.saveChatMessage(uid, role = "user", text = trimmed)
+                if (saveUserRes.isFailure) {
+                    Log.w("TwiggyViewModel", "Could not persist user chat message", saveUserRes.exceptionOrNull())
+                }
+
+                genieAgent.sendTurn(
+                    uid = uid,
+                    profile = _profile.value,
+                    conversationHistory = geminiHistory.toList(),
+                    userMessage = trimmed,
+                    latestPreviewId = latestPendingPreview,
+                ).collect { event ->
+                    when (event) {
+                        is GenieAgentEvent.ToolExecuted -> {
+                            collectedTraces.add(event.trace)
+                            _genieState.update { it.copy(activeTraces = collectedTraces.toList()) }
+                        }
+                        is GenieAgentEvent.StreamingText -> {
+                            _genieState.update { it.copy(streamingText = event.fullText) }
+                        }
+                        is GenieAgentEvent.PreviewCreated -> {
+                            setBanner(
+                                "Preview generated · Token ${event.confirmationId}",
+                                safetyTag = if (event.requiresSecondConfirm) "2-Step >₹2,000" else "5-min TTL",
+                            )
+                        }
+                        is GenieAgentEvent.OrderPlaced -> {
+                            orderSimulator.startSimulation(uid, event.orderId, event.restaurantName)
+                        }
+                        is GenieAgentEvent.SafetyFlag -> Unit
+                        is GenieAgentEvent.Completed -> {
+                            if (event.finalText.isNotBlank()) {
+                                geminiHistory.add(content("user") { text(trimmed) })
+                                geminiHistory.add(content("model") { text(event.finalText) })
+                                while (geminiHistory.size > 20 || (geminiHistory.isNotEmpty() && geminiHistory.first().role != "user")) {
+                                    geminiHistory.removeAt(0)
+                                }
+                            }
+                            commerceRepo.saveChatMessage(
+                                uid = uid,
+                                role = "assistant",
+                                text = event.finalText.ifBlank { "Done! Check your Cart or Orders tab for the latest updates." },
+                                toolCalls = event.traces,
+                                previewConfirmationId = event.previewConfirmationId,
+                                orderId = event.placedOrderId,
+                                safetyFlag = event.safetyFlag,
+                            )
+                            _genieState.value = GenieLiveState(isSending = false)
+                        }
+                        is GenieAgentEvent.Failed -> {
+                            commerceRepo.saveChatMessage(
+                                uid = uid,
+                                role = "assistant",
+                                text = "Sorry, I hit an error: ${event.message}",
+                                toolCalls = collectedTraces,
+                                safetyFlag = "AI_ERROR",
+                            )
+                            _genieState.value = GenieLiveState(isSending = false, pendingError = event.message)
+                        }
                     }
-                    is GenieAgentEvent.StreamingText -> {
-                        _genieState.update { it.copy(streamingText = event.fullText) }
-                    }
-                    is GenieAgentEvent.PreviewCreated -> {
-                        setBanner("Preview generated · Token ${event.confirmationId}", safetyTag = if (event.requiresSecondConfirm) "2-Step >₹2,000" else "5-min TTL")
-                    }
-                    is GenieAgentEvent.OrderPlaced -> {
-                        orderSimulator.startSimulation(uid, event.orderId, event.restaurantName)
-                    }
-                    is GenieAgentEvent.SafetyFlag -> Unit
-                    is GenieAgentEvent.Completed -> {
-                        geminiHistory.add(content("user") { text(trimmed) })
-                        geminiHistory.add(content("model") { text(event.finalText) })
-                        commerceRepo.saveChatMessage(
-                            uid = uid,
-                            role = "assistant",
-                            text = event.finalText,
-                            toolCalls = event.traces,
-                            previewConfirmationId = event.previewConfirmationId,
-                            orderId = event.placedOrderId,
-                            safetyFlag = event.safetyFlag,
-                        )
-                        _genieState.value = GenieLiveState(isSending = false)
-                    }
-                    is GenieAgentEvent.Failed -> {
-                        commerceRepo.saveChatMessage(
-                            uid = uid,
-                            role = "assistant",
-                            text = "Sorry, I hit an error: ${event.message}",
-                            toolCalls = collectedTraces,
-                            safetyFlag = "AI_ERROR",
-                        )
-                        _genieState.value = GenieLiveState(isSending = false, pendingError = event.message)
-                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "Unexpected error in sendChatMessage", e)
+                setBanner(e.message ?: "Genie hit an unexpected error. Please try again.", isError = true)
+            } finally {
+                if (_genieState.value.isSending) {
+                    _genieState.value = GenieLiveState(isSending = false)
                 }
             }
         }
@@ -410,9 +523,128 @@ class TwiggyViewModel(
         defaultBudget: Int,
     ) {
         viewModelScope.launch {
-            val res = commerceRepo.updateProfile(uid, displayName, city, address, diet, allergens, defaultBudget)
-            if (res.isSuccess) setBanner("Profile & safety guardrails updated!", safetyTag = diet.label)
-            else setBanner(res.exceptionOrNull()?.message ?: "Could not save profile", isError = true)
+            val coords = com.example.model.CityRegistry.defaultFor(city)
+            val safeName = displayName.trim().ifBlank { "Twiggy Diner" }
+            val safeBudget = defaultBudget.coerceIn(50, 50000)
+            val safeAllergens = allergens.distinct().take(20)
+            val res = commerceRepo.updateProfile(uid, safeName, coords.city, address, diet, safeAllergens, safeBudget)
+            if (res.isSuccess) {
+                _profile.value = _profile.value.copy(
+                    displayName = safeName,
+                    city = coords.city,
+                    address = address.trim(),
+                    latitude = coords.lat,
+                    longitude = coords.lng,
+                    diet = diet.wireValue,
+                    allergens = safeAllergens,
+                    defaultBudget = safeBudget,
+                )
+                setBanner("Profile & safety guardrails updated!", safetyTag = diet.label)
+            } else {
+                setBanner(res.exceptionOrNull()?.message ?: "Could not save profile", isError = true)
+            }
+        }
+    }
+
+    fun switchDeliveryCity(city: String) {
+        val current = _profile.value
+        val coords = com.example.model.CityRegistry.defaultFor(city)
+        val safeName = current.displayName.trim().ifBlank { "Twiggy Diner" }
+        saveProfile(
+            displayName = safeName,
+            city = coords.city,
+            address = coords.area,
+            diet = current.dietType,
+            allergens = current.allergens,
+            defaultBudget = current.defaultBudget.coerceIn(50, 50000),
+        )
+    }
+
+    /**
+     * Explicit user-approved preference update followed immediately by MCP-guarded add_to_cart.
+     * Avoids race conditions by updating local _profile only after Firestore succeeds.
+     */
+    fun updatePreferencesAndAddDish(
+        dishId: String,
+        newDiet: DietType?,
+        removeAllergens: List<String>,
+        newCity: String?,
+        replaceExistingCart: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (dishId in _inFlightDishIds.value) return
+        _inFlightDishIds.update { it + dishId }
+        viewModelScope.launch {
+            try {
+                val current = _profile.value
+                val targetCity = newCity?.let { com.example.model.CityRegistry.defaultFor(it) }
+                    ?: com.example.model.CityRegistry.defaultFor(current.city)
+                val targetAddress = if (newCity != null) {
+                    targetCity.area
+                } else {
+                    current.address.trim().let { if (it.length < 2) targetCity.area else it }
+                }
+                val targetDiet = newDiet ?: current.dietType
+                val removeSet = removeAllergens.map { DietGuard.normalizeAllergen(it) }.toSet()
+                val targetAllergens = current.allergens.filter { DietGuard.normalizeAllergen(it) !in removeSet }
+                val safeName = current.displayName.trim().ifBlank { "Twiggy Diner" }
+                val safeBudget = current.defaultBudget.coerceIn(50, 50000)
+
+                val profRes = commerceRepo.updateProfile(
+                    uid = uid,
+                    displayName = safeName,
+                    city = targetCity.city,
+                    address = targetAddress,
+                    diet = targetDiet,
+                    allergens = targetAllergens,
+                    defaultBudget = safeBudget,
+                )
+                if (profRes.isFailure) {
+                    setBanner(profRes.exceptionOrNull()?.message ?: "Could not update dietary preferences.", isError = true)
+                    return@launch
+                }
+
+                val updatedProfile = current.copy(
+                    displayName = safeName,
+                    city = targetCity.city,
+                    address = targetAddress,
+                    latitude = targetCity.lat,
+                    longitude = targetCity.lng,
+                    diet = targetDiet.wireValue,
+                    allergens = targetAllergens,
+                    defaultBudget = safeBudget,
+                )
+                _profile.value = updatedProfile
+
+                if (replaceExistingCart) {
+                    val clearRes = commerceRepo.clearCart(uid)
+                    if (clearRes.isFailure) {
+                        setBanner(clearRes.exceptionOrNull()?.message ?: "Could not clear previous cart items.", isError = true)
+                        return@launch
+                    }
+                }
+
+                val addRes = mcpTools.addToCart(uid, updatedProfile, dishId, 1)
+                if (addRes.ok) {
+                    val name = addRes.payload.optString("dishName")
+                    val eta = addRes.payload.optInt("etaMinutes")
+                    setBanner("Preferences updated · Added $name (ETA $eta min)", safetyTag = "Guardrails Verified")
+                    onSuccess()
+                } else {
+                    setBanner(
+                        addRes.payload.optString("message", "Blocked by safety guardrails."),
+                        isError = true,
+                        safetyTag = addRes.errorCode,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TwiggyViewModel", "updatePreferencesAndAddDish failed for $dishId", e)
+                setBanner(e.message ?: "Could not update preferences and add dish.", isError = true)
+            } finally {
+                _inFlightDishIds.update { it - dishId }
+            }
         }
     }
 
@@ -539,7 +771,7 @@ search_restaurants · get_menu · add_to_cart · view_cart · preview_order · p
         filters: ExploreFilters,
         profile: UserProfile,
     ): List<RestaurantExploreItem> {
-        val nowMin = TwiggyMcpTools.currentLocalMinuteOfDay()
+        val nowMin = TwiggyMcpTools.effectiveOrderClockMinute()
         val effectiveDiet = filters.dietFilter ?: profile.dietType
         val maxPrice = filters.maxPrice ?: profile.defaultBudget
         val dishesByRest = dishes.groupBy { it.restaurantId }

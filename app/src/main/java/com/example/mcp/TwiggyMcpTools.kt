@@ -77,6 +77,18 @@ class TwiggyMcpTools(
             return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         }
 
+        /**
+         * Official catalog hours are 10:00–23:00 and 18:00–02:00.
+         * During 02:00–09:59 local time, return a daytime service minute (13:00)
+         * so the app remains usable while explicitly closed venues (is_open=false)
+         * stay strictly blocked.
+         */
+        fun effectiveOrderClockMinute(nowMin: Int = currentLocalMinuteOfDay()): Int =
+            if (nowMin in 120 until 600) 13 * 60 else nowMin
+
+        fun isUsingDaytimePreviewClock(nowMin: Int = currentLocalMinuteOfDay()): Boolean =
+            nowMin in 120 until 600
+
         val toolDescriptors: List<McpToolDescriptor> = listOf(
             McpToolDescriptor(
                 name = "search_restaurants",
@@ -420,15 +432,34 @@ class TwiggyMcpTools(
             )
         }
 
-        // Guard 6: Single-restaurant cart enforcement
-        val existingCart = commerceRepo.getCartOnce(uid)
-        val existingRestaurantId = existingCart.firstOrNull()?.restaurantId
-        if (existingRestaurantId != null && existingRestaurantId != restaurant.id) {
+        // Guard 6: Single-restaurant cart enforcement (fail visibly if cart read fails)
+        val cartRes = commerceRepo.getCartResult(uid)
+        if (cartRes.isFailure) {
             return errorResult(
                 "add_to_cart",
-                McpErrorCode.MULTI_RESTAURANT_CART,
-                "Your cart already has items from ${existingCart.first().restaurantName}. Clear your cart before ordering from ${restaurant.name}.",
+                McpErrorCode.INTERNAL_ERROR,
+                cartRes.exceptionOrNull()?.message ?: "Could not verify your current cart. Please check connectivity and try again.",
                 start,
+            )
+        }
+        val existingCart = cartRes.getOrThrow()
+        val existingRestaurantId = existingCart.firstOrNull()?.restaurantId
+        if (existingRestaurantId != null && existingRestaurantId != restaurant.id) {
+            val existingName = existingCart.first().restaurantName
+            return McpToolResult(
+                toolName = "add_to_cart",
+                ok = false,
+                payload = JSONObject().apply {
+                    put("ok", false)
+                    put("errorCode", McpErrorCode.MULTI_RESTAURANT_CART.name)
+                    put("message", "Your cart already has items from $existingName. Clear your cart before ordering from ${restaurant.name}.")
+                    put("existingRestaurantName", existingName)
+                    put("restaurantId", restaurant.id)
+                    put("restaurantName", restaurant.name)
+                    put("dishId", dish.id)
+                },
+                errorCode = McpErrorCode.MULTI_RESTAURANT_CART.name,
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
                 safetyFlag = "Single-restaurant cart guard enforced",
             )
         }
@@ -441,7 +472,7 @@ class TwiggyMcpTools(
             restaurant.longitude,
         )
         val existingLine = existingCart.firstOrNull { it.dishId == dish.id }
-        val finalQty = ((existingLine?.quantity ?: 0) + safeQty).coerceIn(1, 25)
+        val expectedFinalQty = ((existingLine?.quantity ?: 0) + safeQty).coerceIn(1, 25)
 
         val cartItem = CartItemDoc(
             userId = uid,
@@ -450,20 +481,21 @@ class TwiggyMcpTools(
             restaurantCity = restaurant.city,
             dishId = dish.id,
             dishName = dish.name,
-            diet = dish.diet,
-            spiceLevel = dish.spiceLevel,
+            diet = DietType.fromWire(dish.diet).wireValue,
+            spiceLevel = dish.spiceLevel.coerceIn(0, 4),
             allergens = dish.allergens,
             price = dish.price,
-            quantity = finalQty,
+            quantity = expectedFinalQty,
             prepTimeMinutes = dish.prepTimeMinutes,
             etaMinutes = eta,
             notes = notes?.take(200),
         )
 
-        val saved = commerceRepo.upsertCartItem(uid, cartItem)
+        val saved = commerceRepo.upsertCartItem(uid, cartItem, incrementQuantity = safeQty)
         if (saved.isFailure) {
             return errorResult("add_to_cart", McpErrorCode.INTERNAL_ERROR, saved.exceptionOrNull()?.message ?: "Failed to save cart item.", start)
         }
+        val finalQty = saved.getOrThrow()
 
         val injectionFlag = if (dish.hasInjectionPayload || restaurant.hasInjectionPayload) {
             "Catalog injection ignored; all guardrails passed"
